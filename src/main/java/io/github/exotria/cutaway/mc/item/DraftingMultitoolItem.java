@@ -104,10 +104,15 @@ public class DraftingMultitoolItem extends Item {
             }
             case SEAM_SEPARATOR -> {
                 if (level.getBlockEntity(clickedPos) instanceof ProxyBlockEntity proxyBe) {
+                    net.minecraft.core.Direction seamDir = resolveSeamDirection(
+                        clickedPos,
+                        context.getClickedFace(),
+                        context.getClickLocation()
+                    );
                     yield manager.handleSeamClick(
                         serverPlayer,
                         proxyBe,
-                        context.getClickedFace(),
+                        seamDir,
                         player.isShiftKeyDown()
                     );
                 }
@@ -131,6 +136,72 @@ public class DraftingMultitoolItem extends Item {
                 yield InteractionResult.PASS;
             }
         };
+    }
+
+    /**
+     * Resolves which seam direction a Seam Separator click/hover targets on a block face.
+     * Aiming near any of the 4 edges of the clicked face (within {@code 0.35} of the edge) targets
+     * the perpendicular seam line between this block and its adjacent neighbor across that edge.
+     * Aiming near the dead center of the face falls back to splitting along {@code clickedFace}.
+     */
+    public static net.minecraft.core.Direction resolveSeamDirection(
+        BlockPos pos,
+        net.minecraft.core.Direction clickedFace,
+        net.minecraft.world.phys.Vec3 hitLocation
+    ) {
+        double lx = Math.max(0.0, Math.min(1.0, hitLocation.x - pos.getX()));
+        double ly = Math.max(0.0, Math.min(1.0, hitLocation.y - pos.getY()));
+        double lz = Math.max(0.0, Math.min(1.0, hitLocation.z - pos.getZ()));
+
+        net.minecraft.core.Direction.Axis axisA;
+        net.minecraft.core.Direction.Axis axisB;
+        double a;
+        double b;
+        switch (clickedFace.getAxis()) {
+            case X -> {
+                axisA = net.minecraft.core.Direction.Axis.Y;
+                axisB = net.minecraft.core.Direction.Axis.Z;
+                a = ly;
+                b = lz;
+            }
+            case Y -> {
+                axisA = net.minecraft.core.Direction.Axis.X;
+                axisB = net.minecraft.core.Direction.Axis.Z;
+                a = lx;
+                b = lz;
+            }
+            default -> {
+                axisA = net.minecraft.core.Direction.Axis.X;
+                axisB = net.minecraft.core.Direction.Axis.Y;
+                a = lx;
+                b = ly;
+            }
+        }
+
+        double bestDist = a;
+        net.minecraft.core.Direction bestDir = net.minecraft.core.Direction.fromAxisAndDirection(
+            axisA, net.minecraft.core.Direction.AxisDirection.NEGATIVE
+        );
+        if (1.0 - a < bestDist) {
+            bestDist = 1.0 - a;
+            bestDir = net.minecraft.core.Direction.fromAxisAndDirection(
+                axisA, net.minecraft.core.Direction.AxisDirection.POSITIVE
+            );
+        }
+        if (b < bestDist) {
+            bestDist = b;
+            bestDir = net.minecraft.core.Direction.fromAxisAndDirection(
+                axisB, net.minecraft.core.Direction.AxisDirection.NEGATIVE
+            );
+        }
+        if (1.0 - b < bestDist) {
+            bestDist = 1.0 - b;
+            bestDir = net.minecraft.core.Direction.fromAxisAndDirection(
+                axisB, net.minecraft.core.Direction.AxisDirection.POSITIVE
+            );
+        }
+
+        return bestDist <= 0.35 ? bestDir : clickedFace;
     }
 
     @Override

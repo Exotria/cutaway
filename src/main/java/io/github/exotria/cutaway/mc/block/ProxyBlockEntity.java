@@ -42,6 +42,10 @@ public class ProxyBlockEntity extends BlockEntity {
     private BlockState cachedState = Blocks.AIR.defaultBlockState();
     private volatile VoxelShape cachedShape = FALLBACK_SHAPE;
     private volatile ModelData wrappedModelData = ModelData.EMPTY;
+    @Nullable
+    private transient BlockEntity clientDummyBe;
+    @Nullable
+    private transient BlockState clientDummyState;
 
     public ProxyBlockEntity(BlockPos pos, BlockState blockState) {
         super(CutawayRegistries.PROXY_BLOCK_ENTITY.get(), pos, blockState);
@@ -64,10 +68,36 @@ public class ProxyBlockEntity extends BlockEntity {
         return cachedShape;
     }
 
+    @Nullable
+    public BlockEntity getOrCreateClientDummyBe() {
+        if (level == null || !level.isClientSide || cachedState == null || cachedState.isAir()) {
+            return null;
+        }
+        if (clientDummyState == cachedState) {
+            return clientDummyBe;
+        }
+        clientDummyState = cachedState;
+        clientDummyBe = null;
+        if (cachedState.getBlock() instanceof net.minecraft.world.level.block.EntityBlock entityBlock) {
+            try {
+                BlockEntity created = entityBlock.newBlockEntity(worldPosition, cachedState);
+                if (created != null) {
+                    created.setLevel(level);
+                    clientDummyBe = created;
+                }
+            } catch (Throwable ignored) {
+                clientDummyBe = null;
+            }
+        }
+        return clientDummyBe;
+    }
+
     public void setTarget(UUID sublevelId, BlockPos localPos, BlockState state) {
         this.targetSublevelId = sublevelId;
         this.targetLocalPos = localPos.immutable();
         this.cachedState = state == null ? Blocks.AIR.defaultBlockState() : state;
+        this.clientDummyState = null;
+        this.clientDummyBe = null;
         recomputeCachedShape();
         setChanged();
         if (level != null) {
@@ -141,6 +171,8 @@ public class ProxyBlockEntity extends BlockEntity {
                 registries.lookupOrThrow(Registries.BLOCK),
                 tag.getCompound("CachedState")
             );
+            this.clientDummyState = null;
+            this.clientDummyBe = null;
         }
         recomputeCachedShape();
         if (level != null && level.isClientSide) {

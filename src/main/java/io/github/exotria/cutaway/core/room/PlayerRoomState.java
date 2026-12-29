@@ -1,6 +1,7 @@
 package io.github.exotria.cutaway.core.room;
 
 import io.github.exotria.cutaway.core.math.Axis3D;
+import io.github.exotria.cutaway.core.math.IntVec3;
 import io.github.exotria.cutaway.core.transform.SelectionSet;
 
 import java.util.UUID;
@@ -17,6 +18,7 @@ public final class PlayerRoomState {
     private final String playerName;
     private final int selectionColor;
     private SelectionSet activeSelection;
+    private IntVec3 boxCornerA;
     private Integer draftingFloorY;
     private Integer ceilingClipOffset;
     private ViewFilter viewFilter = ViewFilter.ALL;
@@ -35,6 +37,7 @@ public final class PlayerRoomState {
     public String playerName() { return playerName; }
     public int selectionColor() { return selectionColor; }
     public SelectionSet activeSelection() { return activeSelection; }
+    public IntVec3 boxCornerA() { return boxCornerA; }
     public Integer draftingFloorY() { return draftingFloorY; }
     public Integer ceilingClipOffset() { return ceilingClipOffset; }
     public ViewFilter viewFilter() { return viewFilter; }
@@ -44,6 +47,10 @@ public final class PlayerRoomState {
 
     public void setActiveSelection(SelectionSet selection) {
         this.activeSelection = selection;
+    }
+
+    public void setBoxCornerA(IntVec3 corner) {
+        this.boxCornerA = corner;
     }
 
     public void setDraftingFloorY(Integer y) {

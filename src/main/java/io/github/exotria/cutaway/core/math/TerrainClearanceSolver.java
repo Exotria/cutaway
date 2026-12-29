@@ -71,4 +71,70 @@ public final class TerrainClearanceSolver {
 
         return new ClearanceResult(Status.BLOCKED, IntVec3.ZERO, proposedBounds);
     }
+
+    /**
+     * Searches around a real contraption's anchor ({@code baseOrigin}) across all 4 cardinal
+     * directions, diagonals, and elevated open-sky rings to find a wide-open unobstructed location
+     * for spawning or auto-relocating a ProxyView.
+     *
+     * <p>Tries a 2-block air breathing margin around {@code expandedLocalBounds} first so the
+     * proxy stays clear of hillsides and neighboring contraptions, then falls back to exact bounds
+     * if the area is tightly enclosed.
+     */
+    public static ClearanceResult findOpenSpace(
+        IntVec3 baseOrigin,
+        IntBounds expandedLocalBounds,
+        IntBounds realLocalBounds,
+        Predicate<IntBounds> isObstructed,
+        int maxSearchRadius
+    ) {
+        int baseGapX = Math.max(6, (realLocalBounds.sizeX() + expandedLocalBounds.sizeX()) / 2 + 4);
+        int baseGapZ = Math.max(6, (realLocalBounds.sizeZ() + expandedLocalBounds.sizeZ()) / 2 + 4);
+        int baseGapY = Math.max(6, (realLocalBounds.sizeY() + expandedLocalBounds.sizeY()) / 2 + 4);
+        int searchLimit = Math.max(12, maxSearchRadius);
+
+        int[][] horizontalDirs = new int[][] {
+            { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+            { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
+        };
+        int[] yLifts = new int[] { 0, 4, 8, 12, 16 };
+
+        for (int margin : new int[] { 2, 0 }) {
+            for (int yLift : yLifts) {
+                for (int extra = 0; extra <= searchLimit; extra += 4) {
+                    for (int[] d : horizontalDirs) {
+                        int dx = d[0] * (baseGapX + extra);
+                        int dz = d[1] * (baseGapZ + extra);
+                        IntVec3 offset = new IntVec3(dx, yLift, dz);
+                        IntBounds worldBounds = expandedLocalBounds.translate(baseOrigin.add(offset));
+                        IntBounds checkBounds = margin > 0 ? inflate(worldBounds, margin) : worldBounds;
+                        if (!isObstructed.test(checkBounds)) {
+                            Status status = (dx == baseGapX && dz == 0 && yLift == 0) ? Status.CLEAR : Status.AUTO_NUDGED;
+                            return new ClearanceResult(status, offset, worldBounds);
+                        }
+                    }
+                }
+            }
+
+            // Open-sky fallback directly above the contraption
+            for (int extraY = 0; extraY <= searchLimit; extraY += 4) {
+                IntVec3 offset = new IntVec3(0, baseGapY + extraY, 0);
+                IntBounds worldBounds = expandedLocalBounds.translate(baseOrigin.add(offset));
+                IntBounds checkBounds = margin > 0 ? inflate(worldBounds, margin) : worldBounds;
+                if (!isObstructed.test(checkBounds)) {
+                    return new ClearanceResult(Status.AUTO_NUDGED, offset, worldBounds);
+                }
+            }
+        }
+
+        IntVec3 fallback = new IntVec3(baseGapX, 0, 0);
+        return new ClearanceResult(Status.BLOCKED, fallback, expandedLocalBounds.translate(baseOrigin.add(fallback)));
+    }
+
+    private static IntBounds inflate(IntBounds b, int margin) {
+        return new IntBounds(
+            new IntVec3(b.min().x() - margin, b.min().y() - margin, b.min().z() - margin),
+            new IntVec3(b.max().x() + margin, b.max().y() + margin, b.max().z() + margin)
+        );
+    }
 }

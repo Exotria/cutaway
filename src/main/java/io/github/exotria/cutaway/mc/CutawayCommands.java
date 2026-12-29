@@ -74,6 +74,21 @@ public final class CutawayCommands {
                 .then(Commands.literal("stride2").executes(ctx -> switchMode(ctx.getSource(), ViewMode.GLOBAL_STRIDE_2)))
                 .then(Commands.literal("deck").executes(ctx -> switchMode(ctx.getSource(), ViewMode.DECK_SLICE)))
             )
+            .then(Commands.literal("move")
+                .then(Commands.argument("dx", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-64, 64))
+                    .then(Commands.argument("dy", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-64, 64))
+                        .then(Commands.argument("dz", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-64, 64))
+                            .executes(ctx -> {
+                                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                int dx = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "dx");
+                                int dy = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "dy");
+                                int dz = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "dz");
+                                return CutawayRoomManager.get(player.serverLevel()).shiftProxyRoom(player, dx, dy, dz) ? 1 : 0;
+                            })))))
+            .then(Commands.literal("relocate").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                return CutawayRoomManager.get(player.serverLevel()).autoRelocateProxyRoom(player) ? 1 : 0;
+            }))
         );
     }
 

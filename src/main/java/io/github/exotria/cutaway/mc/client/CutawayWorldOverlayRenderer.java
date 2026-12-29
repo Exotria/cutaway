@@ -138,6 +138,18 @@ public final class CutawayWorldOverlayRenderer {
             if (floorSpec != null && floorSpec.floorY() != null && floorSpec.proxyWorldBounds() != null) {
                 renderDraftingFloorGrid(poseStack, lines, floorSpec.proxyWorldBounds(), floorSpec.floorY(), alpha * 0.7f);
             }
+
+            // 6b. Very faint open-seam gap indicators so open cuts remain subtly visible
+            int seamPlanes = Math.min(snap.seamPlaneMins().size(), snap.seamPlaneMaxs().size());
+            for (int i = 0; i < seamPlanes; i++) {
+                BlockPos lo = snap.seamPlaneMins().get(i);
+                BlockPos hi = snap.seamPlaneMaxs().get(i);
+                AABB seamBox = new AABB(
+                    lo.getX(), lo.getY(), lo.getZ(),
+                    hi.getX() + 1.0, hi.getY() + 1.0, hi.getZ() + 1.0
+                ).deflate(0.04);
+                LevelRenderer.renderLineBox(poseStack, lines, seamBox, 0.95f, 0.80f, 0.35f, 0.22f);
+            }
         }
 
         // 7. Diagnostic Flashes (Auto-Glue ground blockers, newly spawned glue boxes, Dry-Run changes & grey skipped BEs)
@@ -324,12 +336,67 @@ public final class CutawayWorldOverlayRenderer {
         Level level = mc.level;
         Player player = mc.player;
         if (level == null || player == null) return;
-        if (!(player.getMainHandItem().getItem() instanceof BlockItem)) return;
 
         BlockHitResult hit = event.getTarget();
         BlockPos proxyPos = hit.getBlockPos();
         if (!level.getBlockState(proxyPos).is(CutawayRegistries.PROXY_BLOCK.get())) return;
         if (!(level.getBlockEntity(proxyPos) instanceof ProxyBlockEntity proxyBe)) return;
+
+        net.minecraft.world.item.ItemStack held = player.getMainHandItem();
+        PoseStack poseStack = event.getPoseStack();
+        Vec3 cam = event.getCamera().getPosition();
+        VertexConsumer lines = event.getMultiBufferSource().getBuffer(RenderType.lines());
+
+        // 1. Live Seam Separator target plane & intersection edge highlight
+        if (held.is(CutawayRegistries.DRAFTING_MULTITOOL.get())
+            && io.github.exotria.cutaway.mc.item.DraftingMultitoolItem.getMode(held)
+                == io.github.exotria.cutaway.mc.item.MultitoolMode.SEAM_SEPARATOR) {
+            Direction seamDir = io.github.exotria.cutaway.mc.item.DraftingMultitoolItem.resolveSeamDirection(
+                proxyPos, hit.getDirection(), hit.getLocation()
+            );
+            boolean reducing = player.isShiftKeyDown();
+            float r = reducing ? 0.25f : 1.0f;
+            float g = reducing ? 0.85f : 0.78f;
+            float b = reducing ? 1.0f : 0.18f;
+
+            // Compute camera-relative translation in double precision before passing to float PoseStack
+            // (Sable plot coordinates are ~10^7 where 32-bit float loses sub-block precision).
+            poseStack.pushPose();
+            poseStack.translate(proxyPos.getX() - cam.x, proxyPos.getY() - cam.y, proxyPos.getZ() - cam.z);
+
+            double planeCoord = seamDir.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0 : 0.0;
+            double pad = 0.22;
+            double t = 0.025;
+            AABB seamPlane = switch (seamDir.getAxis()) {
+                case X -> new AABB(planeCoord - t, -pad, -pad, planeCoord + t, 1.0 + pad, 1.0 + pad);
+                case Y -> new AABB(-pad, planeCoord - t, -pad, 1.0 + pad, planeCoord + t, 1.0 + pad);
+                case Z -> new AABB(-pad, -pad, planeCoord - t, 1.0 + pad, 1.0 + pad, planeCoord + t);
+            };
+            LevelRenderer.renderLineBox(poseStack, lines, seamPlane, r, g, b, 0.95f);
+
+            // Highlight the exact intersection line on the clicked face for unmistakable edge feedback
+            Direction clickedFace = hit.getDirection();
+            if (clickedFace.getAxis() != seamDir.getAxis()) {
+                double fc = clickedFace.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.015 : -0.015;
+                float x0 = 0, y0 = 0, z0 = 0, x1 = 1, y1 = 1, z1 = 1;
+                switch (seamDir.getAxis()) {
+                    case X -> x0 = x1 = (float) planeCoord;
+                    case Y -> y0 = y1 = (float) planeCoord;
+                    case Z -> z0 = z1 = (float) planeCoord;
+                }
+                switch (clickedFace.getAxis()) {
+                    case X -> x0 = x1 = (float) fc;
+                    case Y -> y0 = y1 = (float) fc;
+                    case Z -> z0 = z1 = (float) fc;
+                }
+                drawSegment(poseStack, lines, x0, y0, z0, x1, y1, z1, 1.0f, 1.0f, 1.0f, 1.0f);
+            }
+            poseStack.popPose();
+            return;
+        }
+
+        // 2. Stride-aligned BlockItem placement preview highlight (double-precision relative offset)
+        if (!(held.getItem() instanceof BlockItem)) return;
 
         Direction face = hit.getDirection();
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
@@ -343,16 +410,13 @@ public final class CutawayWorldOverlayRenderer {
         BlockPos realTargetPos = proxyBe.getTargetLocalPos().relative(face);
         boolean occupied = level.isLoaded(realTargetPos) && !isReplaceableOrAir(level.getBlockState(realTargetPos));
 
-        PoseStack poseStack = event.getPoseStack();
-        Vec3 cam = event.getCamera().getPosition();
-        VertexConsumer lines = event.getMultiBufferSource().getBuffer(RenderType.lines());
-
         poseStack.pushPose();
-        poseStack.translate(-cam.x, -cam.y, -cam.z);
+        poseStack.translate(previewProxyPos.getX() - cam.x, previewProxyPos.getY() - cam.y, previewProxyPos.getZ() - cam.z);
+        AABB unitBox = new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0).inflate(0.01);
         if (occupied) {
-            LevelRenderer.renderLineBox(poseStack, lines, new AABB(previewProxyPos).inflate(0.01), 1.0f, 0.2f, 0.2f, 0.9f);
+            LevelRenderer.renderLineBox(poseStack, lines, unitBox, 1.0f, 0.2f, 0.2f, 0.9f);
         } else {
-            LevelRenderer.renderLineBox(poseStack, lines, new AABB(previewProxyPos).inflate(0.01), 0.25f, 0.85f, 1.0f, 0.85f);
+            LevelRenderer.renderLineBox(poseStack, lines, unitBox, 0.25f, 0.85f, 1.0f, 0.85f);
         }
         poseStack.popPose();
     }

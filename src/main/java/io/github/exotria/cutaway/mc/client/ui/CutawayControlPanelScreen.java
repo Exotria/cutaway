@@ -102,28 +102,42 @@ public final class CutawayControlPanelScreen extends Screen {
         // Personal Virtual Drafting Floor controls
         String floorLabel = snap.hasDraftingFloor() ? "Floor: Y=" + snap.draftingFloorY() : "Drafting Floor: OFF";
         addRenderableWidget(Button.builder(Component.literal(floorLabel), b -> send(Action.TOGGLE_DRAFTING_FLOOR))
-            .bounds(bx, by + 24, 152, 18).build());
+            .bounds(bx, by + 22, 152, 18).build());
         addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> send(Action.FLOOR_UP))
-            .bounds(bx + 156, by + 24, 24, 18).build());
+            .bounds(bx + 156, by + 22, 24, 18).build());
         addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> send(Action.FLOOR_DOWN))
-            .bounds(bx + 184, by + 24, 24, 18).build());
+            .bounds(bx + 184, by + 22, 24, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Ping"), b -> send(Action.PING_TWIN))
-            .bounds(bx + 214, by + 24, 66, 18).build());
+            .bounds(bx + 214, by + 22, 66, 18).build());
 
-        // Personal Y-Ceiling Clip controls
-        String clipLabel = snap.hasCeilingClip() ? "Ceiling Clip: +" + snap.ceilingClipOffset() : "Ceiling Clip: OFF";
+        // Personal Y-Ceiling Clip + Filter + Clear Selection
+        String clipLabel = snap.hasCeilingClip() ? "Clip: +" + snap.ceilingClipOffset() : "Ceiling Clip: OFF";
         addRenderableWidget(Button.builder(Component.literal(clipLabel), b -> send(Action.TOGGLE_CEILING_CLIP))
-            .bounds(bx, by + 48, 152, 18).build());
+            .bounds(bx, by + 44, 108, 18).build());
         addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> send(Action.CEILING_UP))
-            .bounds(bx + 156, by + 48, 24, 18).build());
+            .bounds(bx + 110, by + 44, 20, 18).build());
         addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> send(Action.CEILING_DOWN))
-            .bounds(bx + 184, by + 48, 24, 18).build());
+            .bounds(bx + 132, by + 44, 20, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Filter:" + snap.viewFilterLabel()), b -> send(Action.CYCLE_VIEW_FILTER))
+            .bounds(bx + 156, by + 44, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Clear Sel"), b -> send(Action.CLEAR_SELECTION))
+            .bounds(bx + 226, by + 44, 54, 18).build());
 
-        // View Filter + Clear Selection
-        addRenderableWidget(Button.builder(Component.literal("Filter: " + snap.viewFilterLabel()), b -> send(Action.CYCLE_VIEW_FILTER))
-            .bounds(bx, by + 74, 168, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Clear Selection"), b -> send(Action.CLEAR_SELECTION))
-            .bounds(bx + 174, by + 74, 106, 18).build());
+        // Shift Proxy Sub-Level Position (+/-4 blocks) & Auto Open-Space Relocate
+        addRenderableWidget(Button.builder(Component.literal("-X"), b -> send(Action.SHIFT_PROXY_NEG_X))
+            .bounds(bx, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("+X"), b -> send(Action.SHIFT_PROXY_POS_X))
+            .bounds(bx + 38, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("-Y"), b -> send(Action.SHIFT_PROXY_NEG_Y))
+            .bounds(bx + 76, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("+Y"), b -> send(Action.SHIFT_PROXY_POS_Y))
+            .bounds(bx + 114, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("-Z"), b -> send(Action.SHIFT_PROXY_NEG_Z))
+            .bounds(bx + 152, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("+Z"), b -> send(Action.SHIFT_PROXY_POS_Z))
+            .bounds(bx + 190, by + 66, 36, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Open Air"), b -> send(Action.RELOCATE_PROXY_AUTO))
+            .bounds(bx + 228, by + 66, 52, 18).build());
     }
 
     private void buildTickDiagTab(int bx, int by) {
@@ -298,7 +312,8 @@ public final class CutawayControlPanelScreen extends Screen {
         } else if (activeTab == 2) {
             graphics.drawString(font, "CAD Transforms, Pivot & Selection Tools (" + snapshot.selectedRealCoords().size() + " sel)", innerX, innerY, 0xFFE8F4FF, false);
             ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,
-                "Transform Mode: Right-Click Push | Shift+Right-Click Pull");
+                "Select: Click toggle | Shift+Click Box Corners");
+            graphics.drawString(font, "Transform: Click Push | Shift+Click Pull", innerX + 6, panelTop + 160, 0xFF6B4E23, false);
         } else if (activeTab == 3) {
             List<RoomSnapshotPayload.TimelineRow> rows = snapshot.timelineRows();
             graphics.drawString(font, "Edit Timeline (" + rows.size() + ")", innerX + 54, innerY + 10, 0xFFE8F4FF, false);

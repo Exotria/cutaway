@@ -49,6 +49,8 @@ public record RoomSnapshotPayload(
     List<BlockPos> glueProxyMaxs,
     List<BlockPos> connectorStarts,
     List<BlockPos> connectorEnds,
+    List<BlockPos> seamPlaneMins,
+    List<BlockPos> seamPlaneMaxs,
     double comRealX,
     double comRealY,
     double comRealZ,
@@ -94,6 +96,7 @@ public record RoomSnapshotPayload(
             BlockPos.ZERO, BlockPos.ZERO,
             List.of(), List.of(), List.of(), List.of(),
             List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+            List.of(), List.of(),
             0, 0, 0, 0, 0, 0, 0, 0, List.of(), List.of()
         );
     }
@@ -130,6 +133,8 @@ public record RoomSnapshotPayload(
         writePosList(buf, p.glueProxyMaxs);
         writePosList(buf, p.connectorStarts);
         writePosList(buf, p.connectorEnds);
+        writePosList(buf, p.seamPlaneMins);
+        writePosList(buf, p.seamPlaneMaxs);
         buf.writeDouble(p.comRealX);
         buf.writeDouble(p.comRealY);
         buf.writeDouble(p.comRealZ);
@@ -193,6 +198,8 @@ public record RoomSnapshotPayload(
         List<BlockPos> glueMaxs = readPosList(buf);
         List<BlockPos> connStarts = readPosList(buf);
         List<BlockPos> connEnds = readPosList(buf);
+        List<BlockPos> seamMins = readPosList(buf);
+        List<BlockPos> seamMaxs = readPosList(buf);
         double comRX = buf.readDouble();
         double comRY = buf.readDouble();
         double comRZ = buf.readDouble();
@@ -233,6 +240,7 @@ public record RoomSnapshotPayload(
             minB, maxB,
             selReal, selProxy, invReal, invProxy,
             orphReal, orphProxy, glueMins, glueMaxs, connStarts, connEnds,
+            seamMins, seamMaxs,
             comRX, comRY, comRZ, comPX, comPY, comPZ, totalMass, estLift, bom, rows
         );
     }
