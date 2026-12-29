@@ -74,7 +74,7 @@ public final class CutawayConfig {
                 .comment("Maximum bounding-box side length (blocks) allowed for Recursive Floating Auto-Glue.")
                 .defineInRange("autoGlueMaxSpan", 48, 4, 128);
             autoGlueRequiresMaterials = b
-                .comment("When true, Survival Auto-Glue consumes Honey Bottles (1 per 64 blocks) or Super Glue durability.")
+                .comment("When true, Survival Auto-Glue consumes Recursive Honey Glue durability (1 per 64 blocks).")
                 .define("autoGlueRequiresMaterials", true);
             b.pop();
         }

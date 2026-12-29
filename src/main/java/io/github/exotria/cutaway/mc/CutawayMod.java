@@ -2,13 +2,9 @@ package io.github.exotria.cutaway.mc;
 
 import io.github.exotria.cutaway.mc.client.CutawayClient;
 import io.github.exotria.cutaway.mc.network.CutawayNetworking;
-import io.github.exotria.cutaway.mc.room.AutoGlueService;
 import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
 import io.github.exotria.cutaway.mc.sable.SableGuardRegistry;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.InteractionResult;
-import net.minecraft.world.item.Items;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -18,7 +14,6 @@ import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -51,27 +46,6 @@ public final class CutawayMod {
         gameBus.addListener(this::onServerStopped);
         gameBus.addListener(this::onRegisterCommands);
         gameBus.addListener(this::onContainerClose);
-        gameBus.addListener(this::onRightClickBlock);
-    }
-
-    /**
-     * Sneak + Right-Click a floating contraption with a Honey Bottle to trigger Recursive
-     * Floating Auto-Glue (verifies disconnected from ground & within size caps before gluing).
-     */
-    private void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
-        if (!event.getEntity().isShiftKeyDown()) return;
-        if (!event.getItemStack().is(Items.HONEY_BOTTLE)) return;
-        if (event.getLevel().isClientSide()) {
-            event.setCancellationResult(InteractionResult.SUCCESS);
-            event.setCanceled(true);
-            return;
-        }
-        if (event.getLevel() instanceof ServerLevel serverLevel
-            && event.getEntity() instanceof ServerPlayer serverPlayer) {
-            AutoGlueService.tryAutoGlue(serverLevel, serverPlayer, event.getPos());
-            event.setCancellationResult(InteractionResult.SUCCESS);
-            event.setCanceled(true);
-        }
     }
 
     private void onLevelTick(LevelTickEvent.Post event) {

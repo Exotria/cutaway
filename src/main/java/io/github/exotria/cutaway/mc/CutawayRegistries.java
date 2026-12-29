@@ -73,6 +73,11 @@ public final class CutawayRegistries {
         () -> new DraftingMultitoolItem(new Item.Properties().stacksTo(1))
     );
 
+    public static final DeferredItem<io.github.exotria.cutaway.mc.item.RecursiveHoneyGlueItem> RECURSIVE_HONEY_GLUE = ITEMS.register(
+        "recursive_honey_glue",
+        () -> new io.github.exotria.cutaway.mc.item.RecursiveHoneyGlueItem(new Item.Properties().stacksTo(1).durability(256))
+    );
+
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<ProxyBlockEntity>> PROXY_BLOCK_ENTITY =
         BLOCK_ENTITIES.register(
             "proxy_block",
@@ -92,6 +97,7 @@ public final class CutawayRegistries {
             .icon(() -> new ItemStack(DRAFTING_MULTITOOL.get()))
             .displayItems((params, output) -> {
                 output.accept(DRAFTING_MULTITOOL.get());
+                output.accept(RECURSIVE_HONEY_GLUE.get());
                 output.accept(DRAFTING_CONSOLE_ITEM.get());
             })
             .build()

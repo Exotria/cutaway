@@ -290,7 +290,7 @@ public final class CutawayControlPanelScreen extends Screen {
                 : "BOM: " + String.join(", ", snapshot.bomSummaryLines());
             if (bomText.length() > 44) bomText = bomText.substring(0, 43) + "\u2026";
             graphics.drawString(font, bomText, innerX + 6, panelTop + 150, 0xFF3A2812, false);
-            graphics.drawString(font, "Tip: Sneak+Right-Click floating build w/ Honey Bottle", innerX + 6, panelTop + 162, 0xFF6B4E23, false);
+            graphics.drawString(font, "Tip: Right-Click floating build with Recursive Honey Glue", innerX + 6, panelTop + 162, 0xFF6B4E23, false);
         } else if (activeTab == 2) {
             graphics.drawString(font, "CAD Transforms, Pivot & Selection Tools (" + snapshot.selectedRealCoords().size() + " sel)", innerX, innerY, 0xFFE8F4FF, false);
             ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,

@@ -713,7 +713,9 @@ public final class CutawayRoomManager {
         List<BlockPos> glueProxyMins = new ArrayList<>();
         List<BlockPos> glueProxyMaxs = new ArrayList<>();
         if (room.overlays().contains(OverlayFlag.GLUE_ORPHANS)) {
-            List<IntBounds> glueBoxes = CreateCompat.collectSuperGlueBoxes(level, root.realBounds());
+            List<IntBounds> glueBoxes = new ArrayList<>();
+            glueBoxes.addAll(io.github.exotria.cutaway.mc.compat.simulated.SimulatedCompat.collectHoneyGlueBoxes(level, root.realBounds()));
+            glueBoxes.addAll(CreateCompat.collectSuperGlueBoxes(level, root.realBounds()));
             for (IntBounds gb : glueBoxes) {
                 IntBounds scaled = mapper.computeExpandedBounds(gb);
                 glueProxyMins.add(SableSublevelAdapter.toBlockPos(scaled.min()));
