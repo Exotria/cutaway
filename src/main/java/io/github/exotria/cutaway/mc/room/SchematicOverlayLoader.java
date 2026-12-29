@@ -61,7 +61,8 @@ public final class SchematicOverlayLoader {
         String requestedFileName,
         IntVec3 anchorOrigin,
         CoordinateMapper mapper,
-        Map<IntVec3, BlockData> liveRealBlocks
+        Map<IntVec3, BlockData> liveRealBlocks,
+        java.util.function.Function<IntVec3, BlockPos> proxyLocalToWorld
     ) {
         Path dir = level.getServer().getServerDirectory().resolve("schematics");
         Path filePath;
@@ -89,11 +90,11 @@ public final class SchematicOverlayLoader {
 
             List<BlockPos> missingProxy = new ArrayList<>(diff.missingCoords().size());
             for (IntVec3 c : diff.missingCoords()) {
-                missingProxy.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(c)));
+                missingProxy.add(proxyLocalToWorld.apply(mapper.toProxy(c)));
             }
             List<BlockPos> mismatchedProxy = new ArrayList<>(diff.mismatchedCoords().size());
             for (IntVec3 c : diff.mismatchedCoords()) {
-                mismatchedProxy.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(c)));
+                mismatchedProxy.add(proxyLocalToWorld.apply(mapper.toProxy(c)));
             }
 
             String name = filePath.getFileName().toString();

@@ -147,7 +147,10 @@ public final class CutawayRoomManager {
         for (CutawayRoom room : mgr.roomsById.values()) {
             for (PlayerRoomState pState : room.players()) {
                 if (pState.playerUuid().equals(player.getUUID()) && pState.draftingFloorY() != null) {
-                    return new VirtualFloorSpec(pState.draftingFloorY(), room.rootCluster().expandedProxyBounds());
+                    IntBounds worldBounds = mgr.adapter.toWorldBounds(
+                        room.proxyHostSublevelId(), room.rootCluster().expandedProxyBounds()
+                    );
+                    return new VirtualFloorSpec(pState.draftingFloorY(), worldBounds);
                 }
             }
         }
@@ -219,7 +222,7 @@ public final class CutawayRoomManager {
         for (CutawayRoom room : snapshot) {
             List<CutawayRoom.ProxyWrite> batch = room.tick(now, adapter);
             if (!batch.isEmpty()) {
-                applyProxyWritesToMinecraft(batch);
+                applyProxyWritesToMinecraft(room, batch);
             }
 
             Optional<ViewPreset> collapsed = room.tryIdleAutoCollapse(now, idleTimeout, adapter);
@@ -252,6 +255,9 @@ public final class CutawayRoomManager {
 
         UUID targetId = targetSub.getUniqueId();
         CutawayRoom existing = roomsByTargetSublevel.get(targetId);
+        if (existing == null) {
+            existing = roomsByProxyHost.get(targetId);
+        }
         if (existing != null) {
             existing.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
             sendSnapshotToPlayer(player, false);
@@ -289,7 +295,8 @@ public final class CutawayRoomManager {
 
         room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
         Direction3D dir = toDirection3D(clickedFace);
-        int cutIndex = CoordinateMapper.seamCutIndexForFace(SableSublevelAdapter.toIntVec3(proxyBe.getTargetLocalPos()), dir);
+        IntVec3 localReal = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
+        int cutIndex = CoordinateMapper.seamCutIndexForFace(localReal, dir);
 
         CutawayRoom.SeamChangeResult res = reduce
             ? room.reduceSeam(dir.axis(), cutIndex, 1, level.getGameTime(), adapter)
@@ -300,10 +307,11 @@ public final class CutawayRoomManager {
             return InteractionResult.FAIL;
         }
 
-        applyProxyWritesToMinecraft(res.clearedProxyPositions());
-        applyProxyWritesToMinecraft(res.writtenProxyPositions());
-        CutawayNetworking.sendToTracking(level, proxyBe.getBlockPos(), new SeamPulsePayload(
-            proxyBe.getBlockPos(), dir.axis().ordinal(), cutIndex, !reduce
+        applyProxyWritesToMinecraft(room, res.writtenProxyPositions());
+        applyProxyWritesToMinecraft(room, res.clearedProxyPositions());
+        BlockPos worldPulseOrigin = adapter.plotPosToWorldBlockPos(room.proxyHostSublevelId(), proxyBe.getBlockPos());
+        CutawayNetworking.sendToTracking(level, worldPulseOrigin, new SeamPulsePayload(
+            worldPulseOrigin, dir.axis().ordinal(), cutIndex, !reduce
         ));
         broadcastSnapshot(room);
         player.displayClientMessage(Component.literal(res.message()), true);
@@ -317,7 +325,7 @@ public final class CutawayRoomManager {
         if (room == null) return InteractionResult.PASS;
 
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
-        IntVec3 realCoord = SableSublevelAdapter.toIntVec3(proxyBe.getTargetLocalPos());
+        IntVec3 realCoord = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
         if (!append) {
             pState.activeSelection().clear();
         }
@@ -327,7 +335,9 @@ public final class CutawayRoomManager {
             pState.activeSelection().add(realCoord);
         }
         CutawayNetworking.sendToPlayer(player, new PingTwinPayload(
-            proxyBe.getTargetLocalPos(), proxyBe.getBlockPos(), pState.selectionColor()
+            adapter.plotPosToWorldBlockPos(targetSubId, proxyBe.getTargetLocalPos()),
+            adapter.plotPosToWorldBlockPos(room.proxyHostSublevelId(), proxyBe.getBlockPos()),
+            pState.selectionColor()
         ));
         sendSnapshotToPlayer(player, false);
         player.displayClientMessage(
@@ -344,7 +354,7 @@ public final class CutawayRoomManager {
         if (room == null) return InteractionResult.PASS;
 
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
-        IntVec3 clickedReal = SableSublevelAdapter.toIntVec3(proxyBe.getTargetLocalPos());
+        IntVec3 clickedReal = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
         Set<IntVec3> scope = pState.activeSelection().contains(clickedReal)
             ? pState.activeSelection().positions()
             : Set.of(clickedReal);
@@ -393,7 +403,9 @@ public final class CutawayRoomManager {
         long ts = System.currentTimeMillis();
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), now);
         boolean allowTeammateRevert = CutawayConfig.SERVER.allowTeammateRevert.get();
-        int defaultFloorY = room.rootCluster().expandedProxyBounds().min().y();
+        int defaultFloorY = adapter.toWorldBounds(
+            room.proxyHostSublevelId(), room.rootCluster().expandedProxyBounds()
+        ).min().y();
 
         switch (payload.action()) {
             case SET_VIEW_MODE_COMPACT -> applySeamResult(room, player, room.switchViewMode(ViewMode.COMPACT_SEAMS, now, adapter));
@@ -448,15 +460,15 @@ public final class CutawayRoomManager {
                 ServerSubLevel sub = adapter.getSubLevel(room.rootTargetId());
                 String name = (sub != null && sub.getName() != null) ? sub.getName() : "contraption";
                 BlueprintExporter.ExportResult res = BlueprintExporter.exportRealContraption(
-                    level, room.rootCluster().realBounds(), name, room.clusters().size() > 1
+                    level, adapter.toPlotBounds(room.rootTargetId(), room.rootCluster().realBounds()), name, room.clusters().size() > 1
                 );
                 player.displayClientMessage(Component.literal(res.message()), false);
             }
             case PING_TWIN -> {
                 if (!pState.activeSelection().isEmpty()) {
                     IntVec3 first = pState.activeSelection().positions().iterator().next();
-                    BlockPos realPos = SableSublevelAdapter.toBlockPos(first);
-                    BlockPos proxyPos = SableSublevelAdapter.toBlockPos(room.rootCluster().mapper().toProxy(first));
+                    BlockPos realPos = adapter.toWorldBlockPos(room.rootTargetId(), first);
+                    BlockPos proxyPos = adapter.toWorldBlockPos(room.proxyHostSublevelId(), room.rootCluster().mapper().toProxy(first));
                     CutawayNetworking.sendToPlayer(player, new PingTwinPayload(realPos, proxyPos, pState.selectionColor()));
                 }
             }
@@ -465,7 +477,7 @@ public final class CutawayRoomManager {
                 Map<IntVec3, BlockData> blocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
                 if (!blocks.isEmpty()) {
                     IntVec3 seed = blocks.keySet().iterator().next();
-                    AutoGlueService.tryAutoGlue(level, player, SableSublevelAdapter.toBlockPos(seed));
+                    AutoGlueService.tryAutoGlue(level, player, adapter.toPlotPos(room.rootTargetId(), seed));
                 }
             }
             case LOAD_LATEST_OVERLAY -> loadSchematicOverlay(player, null);
@@ -539,9 +551,9 @@ public final class CutawayRoomManager {
 
         CoordinateMapper mapper = room.rootCluster().mapper();
         // Flash amber predicted state changes
-        sendCoordsFlash(player, mapper, res.predictedStateChanges(), 0xFFB83B, 3000);
+        sendCoordsFlash(room, player, mapper, res.predictedStateChanges(), 0xFFB83B, 3000);
         // Flash neutral grey "Skipped in Dry-Run" outlines for unknown modded BEs
-        sendCoordsFlash(player, mapper, res.skippedUnknownBes(), 0x9AA4B0, 3000);
+        sendCoordsFlash(room, player, mapper, res.skippedUnknownBes(), 0x9AA4B0, 3000);
     }
 
     public boolean loadSchematicOverlay(ServerPlayer player, @Nullable String fileName) {
@@ -553,7 +565,8 @@ public final class CutawayRoomManager {
         ProxyCluster root = room.rootCluster();
         Map<IntVec3, BlockData> liveBlocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
         SchematicOverlayLoader.LoadOutcome outcome = SchematicOverlayLoader.loadAndDiff(
-            level, fileName, root.realBounds().min(), root.mapper(), liveBlocks
+            level, fileName, root.realBounds().min(), root.mapper(), liveBlocks,
+            proxyLocal -> adapter.toWorldBlockPos(room.proxyHostSublevelId(), proxyLocal)
         );
         player.displayClientMessage(Component.literal(outcome.message()), true);
         if (outcome.success()) {
@@ -562,13 +575,13 @@ public final class CutawayRoomManager {
         return outcome.success();
     }
 
-    private void sendCoordsFlash(ServerPlayer player, CoordinateMapper mapper, Set<IntVec3> realCoords, int rgb, int durationMs) {
+    private void sendCoordsFlash(CutawayRoom room, ServerPlayer player, CoordinateMapper mapper, Set<IntVec3> realCoords, int rgb, int durationMs) {
         if (realCoords.isEmpty()) return;
         List<BlockPos> mins = new ArrayList<>(realCoords.size() * 2);
         List<BlockPos> maxs = new ArrayList<>(realCoords.size() * 2);
         for (IntVec3 r : realCoords) {
-            BlockPos rp = SableSublevelAdapter.toBlockPos(r);
-            BlockPos pp = SableSublevelAdapter.toBlockPos(mapper.toProxy(r));
+            BlockPos rp = adapter.toWorldBlockPos(room.rootTargetId(), r);
+            BlockPos pp = adapter.toWorldBlockPos(room.proxyHostSublevelId(), mapper.toProxy(r));
             mins.add(rp); maxs.add(rp);
             mins.add(pp); maxs.add(pp);
         }
@@ -577,8 +590,8 @@ public final class CutawayRoomManager {
 
     private void applySeamResult(CutawayRoom room, ServerPlayer player, CutawayRoom.SeamChangeResult res) {
         if (res.success()) {
-            applyProxyWritesToMinecraft(res.clearedProxyPositions());
-            applyProxyWritesToMinecraft(res.writtenProxyPositions());
+            applyProxyWritesToMinecraft(room, res.writtenProxyPositions());
+            applyProxyWritesToMinecraft(room, res.clearedProxyPositions());
         }
         player.displayClientMessage(Component.literal(res.message()), true);
     }
@@ -707,13 +720,14 @@ public final class CutawayRoomManager {
         }
 
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
+        UUID proxyHostId = room.proxyHostSublevelId();
         List<BlockPos> selReal = new ArrayList<>();
         List<BlockPos> selProxy = new ArrayList<>();
         for (IntVec3 coord : pState.activeSelection().positions()) {
-            selReal.add(SableSublevelAdapter.toBlockPos(coord));
+            selReal.add(adapter.toWorldBlockPos(pState.activeSelection().sublevelId(), coord));
             ProxyCluster c = room.clusters().get(pState.activeSelection().sublevelId());
             if (c != null) {
-                selProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(coord)));
+                selProxy.add(adapter.toWorldBlockPos(proxyHostId, c.mapper().toProxy(coord)));
             }
         }
 
@@ -721,42 +735,51 @@ public final class CutawayRoomManager {
         List<BlockPos> invProxy = new ArrayList<>();
         if (room.overlays().contains(OverlayFlag.SUPPORT_CHECK)) {
             for (SublevelCoord sc : room.findInvalidSupportBlocks(adapter)) {
-                invReal.add(SableSublevelAdapter.toBlockPos(sc.pos()));
+                invReal.add(adapter.toWorldBlockPos(sc.sublevelId(), sc.pos()));
                 ProxyCluster c = room.clusters().get(sc.sublevelId());
                 if (c != null) {
-                    invProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(sc.pos())));
+                    invProxy.add(adapter.toWorldBlockPos(proxyHostId, c.mapper().toProxy(sc.pos())));
                 }
             }
         }
 
         // Milestone 4: Super Glue + Orphan overlay, Belt/Chain connectors, CoM & BOM telemetry
         Map<IntVec3, BlockData> rootBlocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
+        IntBounds realPlotBounds = adapter.toPlotBounds(room.rootTargetId(), root.realBounds());
         List<BlockPos> orphanReal = new ArrayList<>();
         List<BlockPos> orphanProxy = new ArrayList<>();
         List<BlockPos> glueProxyMins = new ArrayList<>();
         List<BlockPos> glueProxyMaxs = new ArrayList<>();
         if (room.overlays().contains(OverlayFlag.GLUE_ORPHANS)) {
-            List<IntBounds> glueBoxes = new ArrayList<>();
-            glueBoxes.addAll(io.github.exotria.cutaway.mc.compat.simulated.SimulatedCompat.collectHoneyGlueBoxes(level, root.realBounds()));
-            glueBoxes.addAll(CreateCompat.collectSuperGlueBoxes(level, root.realBounds()));
-            for (IntBounds gb : glueBoxes) {
-                IntBounds scaled = mapper.computeExpandedBounds(gb);
-                glueProxyMins.add(SableSublevelAdapter.toBlockPos(scaled.min()));
-                glueProxyMaxs.add(SableSublevelAdapter.toBlockPos(scaled.max()));
+            List<IntBounds> plotGlueBoxes = new ArrayList<>();
+            plotGlueBoxes.addAll(io.github.exotria.cutaway.mc.compat.simulated.SimulatedCompat.collectHoneyGlueBoxes(level, realPlotBounds));
+            plotGlueBoxes.addAll(CreateCompat.collectSuperGlueBoxes(level, realPlotBounds));
+            List<IntBounds> localGlueBoxes = new ArrayList<>(plotGlueBoxes.size());
+            for (IntBounds gb : plotGlueBoxes) {
+                IntBounds localGb = new IntBounds(
+                    adapter.toLocalPos(room.rootTargetId(), SableSublevelAdapter.toBlockPos(gb.min())),
+                    adapter.toLocalPos(room.rootTargetId(), SableSublevelAdapter.toBlockPos(gb.max()))
+                );
+                localGlueBoxes.add(localGb);
+                IntBounds scaledWorld = adapter.toWorldBounds(proxyHostId, mapper.computeExpandedBounds(localGb));
+                glueProxyMins.add(SableSublevelAdapter.toBlockPos(scaledWorld.min()));
+                glueProxyMaxs.add(SableSublevelAdapter.toBlockPos(scaledWorld.max()));
             }
-            OrphanAndGlueAnalyzer.AnalysisResult oa = OrphanAndGlueAnalyzer.analyze(rootBlocks.keySet(), glueBoxes);
+            OrphanAndGlueAnalyzer.AnalysisResult oa = OrphanAndGlueAnalyzer.analyze(rootBlocks.keySet(), localGlueBoxes);
             for (IntVec3 o : oa.orphanBlocks()) {
-                orphanReal.add(SableSublevelAdapter.toBlockPos(o));
-                orphanProxy.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(o)));
+                orphanReal.add(adapter.toWorldBlockPos(room.rootTargetId(), o));
+                orphanProxy.add(adapter.toWorldBlockPos(proxyHostId, mapper.toProxy(o)));
             }
         }
 
         List<BlockPos> connStarts = new ArrayList<>();
         List<BlockPos> connEnds = new ArrayList<>();
         if (room.overlays().contains(OverlayFlag.CONNECTORS)) {
-            for (CreateCompat.ConnectorPair pair : CreateCompat.collectBeltConnectors(level, root.realBounds())) {
-                connStarts.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(SableSublevelAdapter.toIntVec3(pair.start()))));
-                connEnds.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(SableSublevelAdapter.toIntVec3(pair.end()))));
+            for (CreateCompat.ConnectorPair pair : CreateCompat.collectBeltConnectors(level, realPlotBounds)) {
+                IntVec3 localStart = adapter.toLocalPos(room.rootTargetId(), pair.start());
+                IntVec3 localEnd = adapter.toLocalPos(room.rootTargetId(), pair.end());
+                connStarts.add(adapter.toWorldBlockPos(proxyHostId, mapper.toProxy(localStart)));
+                connEnds.add(adapter.toWorldBlockPos(proxyHostId, mapper.toProxy(localEnd)));
             }
         }
 
@@ -769,6 +792,18 @@ public final class CutawayRoomManager {
             (int) Math.floor(telemetry.centerOfMass().z())
         );
         IntVec3 comFloorProxy = mapper.toProxy(comFloorReal);
+        net.minecraft.world.phys.Vec3 comRealWorld = adapter.toWorldPos(
+            room.rootTargetId(),
+            telemetry.centerOfMass().x(),
+            telemetry.centerOfMass().y(),
+            telemetry.centerOfMass().z()
+        );
+        net.minecraft.world.phys.Vec3 comProxyWorld = adapter.toWorldPos(
+            proxyHostId,
+            comFloorProxy.x() + 0.5,
+            comFloorProxy.y() + 0.5,
+            comFloorProxy.z() + 0.5
+        );
         List<String> bomLines = new ArrayList<>();
         int bomLimit = Math.min(4, telemetry.selectionBom().size());
         for (int i = 0; i < bomLimit; i++) {
@@ -782,7 +817,7 @@ public final class CutawayRoomManager {
             TimelineEntry.VisualHint vh = e.visualHint();
             BlockPos deltaOrPivot = "TRANSLATE".equals(vh.opType())
                 ? SableSublevelAdapter.toBlockPos(vh.translationDelta())
-                : (vh.pivot() != null ? SableSublevelAdapter.toBlockPos(mapper.toProxy(vh.pivot())) : BlockPos.ZERO);
+                : (vh.pivot() != null ? adapter.toWorldBlockPos(proxyHostId, mapper.toProxy(vh.pivot())) : BlockPos.ZERO);
             int axisOrd = vh.rotationAxis() != null ? vh.rotationAxis().ordinal() : 1;
 
             List<BlockPos> footprintProxy = new ArrayList<>();
@@ -791,7 +826,7 @@ public final class CutawayRoomManager {
                 if (++cap > 256) break;
                 ProxyCluster c = room.clusters().get(sc.sublevelId());
                 if (c != null) {
-                    footprintProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(sc.pos())));
+                    footprintProxy.add(adapter.toWorldBlockPos(proxyHostId, c.mapper().toProxy(sc.pos())));
                 }
             }
 
@@ -813,7 +848,7 @@ public final class CutawayRoomManager {
             ));
         }
 
-        IntBounds proxyBounds = root.expandedProxyBounds();
+        IntBounds proxyWorldBounds = adapter.toWorldBounds(proxyHostId, root.expandedProxyBounds());
         return new RoomSnapshotPayload(
             openScreen,
             true,
@@ -825,22 +860,22 @@ public final class CutawayRoomManager {
             overlayMask,
             pState.selectionColor(),
             pState.draftingFloorY() != null,
-            pState.draftingFloorY() != null ? pState.draftingFloorY() : proxyBounds.min().y(),
+            pState.draftingFloorY() != null ? pState.draftingFloorY() : proxyWorldBounds.min().y(),
             pState.ceilingClipOffset() != null,
             pState.ceilingClipOffset() != null ? pState.ceilingClipOffset() : 4,
             pState.viewFilter().name(),
             pState.dimUnselected(),
             pState.useHingePivot(),
             pState.symmetryPlane() != null,
-            SableSublevelAdapter.toBlockPos(proxyBounds.min()),
-            SableSublevelAdapter.toBlockPos(proxyBounds.max()),
+            SableSublevelAdapter.toBlockPos(proxyWorldBounds.min()),
+            SableSublevelAdapter.toBlockPos(proxyWorldBounds.max()),
             selReal, selProxy,
             invReal, invProxy,
             orphanReal, orphanProxy,
             glueProxyMins, glueProxyMaxs,
             connStarts, connEnds,
-            telemetry.centerOfMass().x(), telemetry.centerOfMass().y(), telemetry.centerOfMass().z(),
-            comFloorProxy.x() + 0.5, comFloorProxy.y() + 0.5, comFloorProxy.z() + 0.5,
+            comRealWorld.x, comRealWorld.y, comRealWorld.z,
+            comProxyWorld.x, comProxyWorld.y, comProxyWorld.z,
             telemetry.totalMass(), telemetry.estimatedLift(),
             bomLines,
             rows
@@ -857,8 +892,8 @@ public final class CutawayRoomManager {
         for (CutawayRoom room : roomsById.values()) {
             CutawayRoom.SeamChangeResult res = room.switchViewMode(mode, level.getGameTime(), adapter);
             if (res.success()) {
-                applyProxyWritesToMinecraft(res.clearedProxyPositions());
-                applyProxyWritesToMinecraft(res.writtenProxyPositions());
+                applyProxyWritesToMinecraft(room, res.writtenProxyPositions());
+                applyProxyWritesToMinecraft(room, res.clearedProxyPositions());
                 broadcastSnapshot(room);
                 updated++;
             } else {
@@ -923,7 +958,7 @@ public final class CutawayRoomManager {
         CutawayRoom room = roomsByTargetSublevel.get(sub.getUniqueId());
         if (room == null) return;
 
-        IntVec3 coord = SableSublevelAdapter.toIntVec3(realPos);
+        IntVec3 coord = adapter.toLocalPos(sub.getUniqueId(), realPos);
         if (!SilentRemovalGuard.isSilentTransformActive()) {
             room.timeline().recordManualEdit(
                 new UUID(0L, 0L),
@@ -949,8 +984,9 @@ public final class CutawayRoomManager {
 
         ProxyCluster cluster = room.clusters().get(sub.getUniqueId());
         if (cluster == null) return;
-        IntVec3 proxyVec = cluster.mapper().toProxy(SableSublevelAdapter.toIntVec3(realPos));
-        BlockPos proxyPos = SableSublevelAdapter.toBlockPos(proxyVec);
+        IntVec3 localReal = adapter.toLocalPos(sub.getUniqueId(), realPos);
+        IntVec3 proxyVec = cluster.mapper().toProxy(localReal);
+        BlockPos proxyPos = adapter.toPlotPos(room.proxyHostSublevelId(), proxyVec);
         if (level.getBlockEntity(proxyPos) instanceof ProxyBlockEntity proxyBe) {
             proxyBe.setTarget(sub.getUniqueId(), realPos, level.getBlockState(realPos));
         }
@@ -962,7 +998,7 @@ public final class CutawayRoomManager {
             ProxyCluster cluster = room.clusters().get(sc.sublevelId());
             if (cluster == null) continue;
             IntVec3 proxyPos = cluster.mapper().toProxy(sc.pos());
-            BlockPos realBlockPos = SableSublevelAdapter.toBlockPos(sc.pos());
+            BlockPos realBlockPos = adapter.toPlotPos(sc.sublevelId(), sc.pos());
             BlockState live = level.getBlockState(realBlockPos);
             writes.add(new CutawayRoom.ProxyWrite(
                 proxyPos,
@@ -971,27 +1007,38 @@ public final class CutawayRoomManager {
                 adapter.toBlockData(realBlockPos, live)
             ));
         }
-        applyProxyWritesToMinecraft(writes);
+        applyProxyWritesToMinecraft(room, writes);
     }
 
-    private void applyProxyWritesToMinecraft(List<CutawayRoom.ProxyWrite> writes) {
+    private void applyProxyWritesToMinecraft(CutawayRoom room, List<CutawayRoom.ProxyWrite> writes) {
         if (writes.isEmpty()) return;
+        UUID proxyHostId = room.proxyHostSublevelId();
+        ServerSubLevel proxySub = adapter.getSubLevel(proxyHostId);
+        if (proxySub == null || proxySub.isRemoved()) return;
+
+        Set<BlockPos> writtenNonAir = new java.util.HashSet<>();
         SilentRemovalGuard.runInternalProxySync(() -> {
             BlockState proxyBlockState = CutawayRegistries.PROXY_BLOCK.get().defaultBlockState();
             for (CutawayRoom.ProxyWrite write : writes) {
-                BlockPos proxyPos = SableSublevelAdapter.toBlockPos(write.proxyPos());
+                BlockPos proxyPos = adapter.toPlotPos(proxyHostId, write.proxyPos());
+                adapter.ensurePlotChunkLoaded(proxySub, proxyPos);
                 if (write.state().air()) {
+                    level.removeBlockEntity(proxyPos);
                     level.setBlock(proxyPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
                 } else {
                     level.setBlock(proxyPos, proxyBlockState, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
+                    writtenNonAir.add(proxyPos.immutable());
                     if (level.getBlockEntity(proxyPos) instanceof ProxyBlockEntity proxyBe) {
-                        BlockPos realPos = SableSublevelAdapter.toBlockPos(write.targetLocalPos());
+                        BlockPos realPos = adapter.toPlotPos(write.targetSublevelId(), write.targetLocalPos());
                         BlockState realState = level.getBlockState(realPos);
                         proxyBe.setTarget(write.targetSublevelId(), realPos, realState.isAir() ? adapter.fromBlockData(write.state()) : realState);
                     }
                 }
             }
         });
+        adapter.consumeUnusedProxySeedIfNeeded(proxyHostId, writtenNonAir);
+        proxySub.getPlot().updateBoundingBox();
+        proxySub.updateBoundingBox();
     }
 
     private void registerRoom(CutawayRoom room) {

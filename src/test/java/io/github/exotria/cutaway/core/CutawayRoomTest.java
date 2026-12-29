@@ -175,4 +175,67 @@ class CutawayRoomTest {
         room.toggleOverlay(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS);
         assertFalse(room.overlays().contains(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS));
     }
+
+    @Test
+    void openSnapshotsRootOnceAndReprojectionNeverEmptiesProxySublevel() {
+        final int[] rootSnapshotCalls = { 0 };
+        final boolean[] proxyEverEmptiedDuringReprojection = { false };
+        final UUID[] trackedProxyId = { null };
+        final boolean[] trackingReprojection = { false };
+
+        HeadlessSublevelAdapter base = new HeadlessSublevelAdapter();
+        io.github.exotria.cutaway.core.adapter.ISublevelAdapter spy = new io.github.exotria.cutaway.core.adapter.ISublevelAdapter() {
+            @Override public boolean exists(UUID id) { return base.exists(id); }
+            @Override public Optional<IntBounds> getLocalBounds(UUID id) { return base.getLocalBounds(id); }
+            @Override public java.util.Map<IntVec3, BlockData> snapshotNonAirBlocks(UUID id) {
+                if (!id.equals(trackedProxyId[0])) {
+                    rootSnapshotCalls[0]++;
+                }
+                return base.snapshotNonAirBlocks(id);
+            }
+            @Override public SublevelPose getPose(UUID id) { return base.getPose(id); }
+            @Override public void setPose(UUID id, SublevelPose pose) { base.setPose(id, pose); }
+            @Override public UUID createProxyHostSublevel(SublevelPose pose, String name) {
+                UUID id = base.createProxyHostSublevel(pose, name);
+                trackedProxyId[0] = id;
+                return id;
+            }
+            @Override public void removeProxyHostSublevel(UUID id) { base.removeProxyHostSublevel(id); }
+            @Override public void setPhysicsFrozen(UUID id, boolean frozen) { base.setPhysicsFrozen(id, frozen); }
+            @Override public void setSplittingSuppressed(UUID id, boolean suppressed) { base.setSplittingSuppressed(id, suppressed); }
+            @Override public void acquireLoadingTickets(UUID id, IntBounds b) { base.acquireLoadingTickets(id, b); }
+            @Override public void releaseLoadingTickets(UUID id) { base.releaseLoadingTickets(id); }
+            @Override public boolean areChunksLoaded(UUID id, IntBounds b) { return base.areChunksLoaded(id, b); }
+            @Override public BlockData getBlock(UUID id, IntVec3 p) { return base.getBlock(id, p); }
+            @Override public void setBlockSilent(UUID id, IntVec3 p, BlockData d) {
+                base.setBlockSilent(id, p, d);
+                if (trackingReprojection[0] && id.equals(trackedProxyId[0])) {
+                    if (base.getRecord(id).blocks.isEmpty()) {
+                        proxyEverEmptiedDuringReprojection[0] = true;
+                    }
+                }
+            }
+            @Override public void setBlockNormal(UUID id, IntVec3 p, BlockData d) { base.setBlockNormal(id, p, d); }
+            @Override public void triggerPostTransformSync(UUID id, java.util.Collection<IntVec3> pos) { base.triggerPostTransformSync(id, pos); }
+            @Override public List<UUID> getAttachedChildSublevels(UUID id) { return base.getAttachedChildSublevels(id); }
+            @Override public boolean isWorldBoundsObstructed(IntBounds b, UUID ignore) { return base.isWorldBoundsObstructed(b, ignore); }
+        };
+
+        UUID hull = UUID.randomUUID();
+        HeadlessSublevelAdapter.SublevelRecord hullRec = base.registerSublevel(
+            hull, "hull", new SublevelPose(10, 64, 10, 0, 0, 0)
+        );
+        hullRec.blocks.put(new IntVec3(-1, 0, 0), BlockData.solid("minecraft:stone"));
+        hullRec.blocks.put(new IntVec3(1, 0, 0), BlockData.solid("minecraft:oak_planks"));
+
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.GLOBAL_STRIDE_2, 10_000, 50, 100, 4, 0L, spy);
+        assertEquals(1, rootSnapshotCalls[0], "CutawayRoom.open() should snapshot the root sublevel exactly once");
+        room.tick(1L, spy);
+        assertEquals(RoomState.ACTIVE, room.state());
+
+        trackingReprojection[0] = true;
+        CutawayRoom.SeamChangeResult res = room.switchViewMode(ViewMode.COMPACT_SEAMS, 2L, spy);
+        assertTrue(res.success());
+        assertFalse(proxyEverEmptiedDuringReprojection[0], "Reprojection must never transiently empty the proxy sublevel");
+    }
 }
