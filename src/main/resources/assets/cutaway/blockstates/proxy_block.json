@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "cutaway:block/proxy_block"
+    }
+  }
+}

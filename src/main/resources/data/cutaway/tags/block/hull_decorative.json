@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "#minecraft:planks",
+    "#minecraft:wool",
+    "#minecraft:logs",
+    "#minecraft:stone_bricks",
+    "#minecraft:terracotta",
+    "#minecraft:glass_blocks"
+  ]
+}

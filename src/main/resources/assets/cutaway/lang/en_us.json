@@ -1,0 +1,17 @@
+{
+  "itemGroup.cutaway": "Cutaway Drafting",
+  "block.cutaway.proxy_block": "Cutaway Proxy",
+  "block.cutaway.drafting_console": "Drafting Console",
+  "item.cutaway.drafting_multitool": "Drafting Multitool",
+  "cutaway.mode.open_console": "Open Console",
+  "cutaway.mode.project": "Project / Open Room",
+  "cutaway.mode.seam_separator": "Seam Separator",
+  "cutaway.mode.select": "Select",
+  "cutaway.mode.transform": "Transform (Push/Pull & Rotate)",
+  "cutaway.message.no_seam_to_reduce": "No open seam to reduce.",
+  "cutaway.message.seam_blocked": "Cannot widen seam: blocked by terrain. Use Arrange Mode to reposition.",
+  "cutaway.message.block_locked": "Action blocked: block locked by teammate.",
+  "cutaway.message.occupied_across_seam": "Occupied across seam. Use Slice Select + Push to expand hull.",
+  "cutaway.message.room_collapsed": "Cutaway room collapsed cleanly.",
+  "cutaway.message.no_active_room": "No active Cutaway room found."
+}

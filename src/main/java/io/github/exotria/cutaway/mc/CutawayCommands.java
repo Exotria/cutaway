@@ -1,0 +1,57 @@
+package io.github.exotria.cutaway.mc;
+
+import com.mojang.brigadier.CommandDispatcher;
+import io.github.exotria.cutaway.core.math.ViewMode;
+import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+
+/**
+ * Recovery and utility commands: {@code /cutaway status}, {@code /cutaway collapse},
+ * {@code /cutaway reset}, and {@code /cutaway mode <compact|stride2|deck>}.
+ */
+public final class CutawayCommands {
+
+    private CutawayCommands() {}
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("cutaway")
+            .then(Commands.literal("status").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                CutawayRoomManager.get(player.serverLevel()).sendStatusSummary(player);
+                return 1;
+            }))
+            .then(Commands.literal("collapse").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                int count = CutawayRoomManager.get(player.serverLevel()).collapseNearestOrAll(player, true);
+                ctx.getSource().sendSuccess(() -> Component.literal("Collapsed " + count + " Cutaway room(s)."), true);
+                return count;
+            }))
+            .then(Commands.literal("reset").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                int count = CutawayRoomManager.get(player.serverLevel()).collapseNearestOrAll(player, true);
+                ctx.getSource().sendSuccess(() -> Component.literal("Reset " + count + " Cutaway room(s)."), true);
+                return count;
+            }))
+            .then(Commands.literal("mode")
+                .then(Commands.literal("compact").executes(ctx -> switchMode(ctx.getSource(), ViewMode.COMPACT_SEAMS)))
+                .then(Commands.literal("stride2").executes(ctx -> switchMode(ctx.getSource(), ViewMode.GLOBAL_STRIDE_2)))
+                .then(Commands.literal("deck").executes(ctx -> switchMode(ctx.getSource(), ViewMode.DECK_SLICE)))
+            )
+        );
+    }
+
+    private static int switchMode(CommandSourceStack source, ViewMode mode) {
+        try {
+            ServerPlayer player = source.getPlayerOrException();
+            int updated = CutawayRoomManager.get(player.serverLevel()).switchViewMode(player, mode);
+            source.sendSuccess(() -> Component.literal("Updated " + updated + " room(s) to " + mode), false);
+            return updated;
+        } catch (Exception ex) {
+            source.sendFailure(Component.literal(ex.getMessage()));
+            return 0;
+        }
+    }
+}

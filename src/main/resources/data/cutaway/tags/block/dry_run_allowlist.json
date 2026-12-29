@@ -1,0 +1,18 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:redstone_wire",
+    "minecraft:redstone_torch",
+    "minecraft:redstone_wall_torch",
+    "minecraft:repeater",
+    "minecraft:comparator",
+    "minecraft:observer",
+    "minecraft:piston",
+    "minecraft:sticky_piston",
+    "minecraft:lever",
+    "minecraft:redstone_lamp",
+    "minecraft:hopper",
+    "minecraft:dropper",
+    "minecraft:dispenser"
+  ]
+}

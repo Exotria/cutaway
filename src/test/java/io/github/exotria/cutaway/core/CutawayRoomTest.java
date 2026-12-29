@@ -1,0 +1,150 @@
+package io.github.exotria.cutaway.core;
+
+import io.github.exotria.cutaway.core.adapter.BlockData;
+import io.github.exotria.cutaway.core.adapter.HeadlessSublevelAdapter;
+import io.github.exotria.cutaway.core.adapter.SublevelPose;
+import io.github.exotria.cutaway.core.math.Axis3D;
+import io.github.exotria.cutaway.core.math.IntBounds;
+import io.github.exotria.cutaway.core.math.IntVec3;
+import io.github.exotria.cutaway.core.math.TerrainClearanceSolver;
+import io.github.exotria.cutaway.core.math.ViewMode;
+import io.github.exotria.cutaway.core.room.CutawayRoom;
+import io.github.exotria.cutaway.core.room.RoomState;
+import io.github.exotria.cutaway.core.room.ViewPreset;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CutawayRoomTest {
+
+    @Test
+    void opensLevelProxyForTiltedShipWithRecursiveFreezeAndBudgetedQueue() {
+        HeadlessSublevelAdapter adapter = new HeadlessSublevelAdapter();
+        UUID hull = UUID.randomUUID();
+        UUID turret = UUID.randomUUID();
+
+        // Tilted mid-flight airship (yaw=97, pitch=24, roll=-18)
+        HeadlessSublevelAdapter.SublevelRecord hullRec = adapter.registerSublevel(
+            hull, "airship", new SublevelPose(100.4, 120.2, -50.8, 97.0f, 24.0f, -18.0f)
+        );
+        HeadlessSublevelAdapter.SublevelRecord turretRec = adapter.registerSublevel(
+            turret, "turret", new SublevelPose(102.0, 123.0, -50.0, 12.0f, 5.0f, 0.0f)
+        );
+        hullRec.children.add(turret);
+
+        for (int x = 0; x < 3; x++) {
+            hullRec.blocks.put(new IntVec3(x, 0, 0), BlockData.solid("minecraft:spruce_planks"));
+        }
+        turretRec.blocks.put(new IntVec3(0, 0, 0), BlockData.solid("create:brass_casing"));
+
+        // Budget = 2 blocks/tick for 4 total blocks -> takes 2 ticks to become ACTIVE
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.GLOBAL_STRIDE_2, 10_000, 50, 2, 6, 100L, adapter);
+
+        // ProxyView MUST be level (0 pitch, 0 roll, cardinal yaw snapped to 90)
+        SublevelPose proxyPose = adapter.getPose(room.proxyHostSublevelId());
+        assertEquals(0.0f, proxyPose.pitchDegrees());
+        assertEquals(0.0f, proxyPose.rollDegrees());
+        assertEquals(90.0f, proxyPose.yawDegrees());
+
+        // Recursive freeze & Sable splitter suppression active on hull, turret, and proxy host
+        assertTrue(hullRec.physicsFrozen);
+        assertTrue(hullRec.splittingSuppressed);
+        assertTrue(turretRec.physicsFrozen);
+        assertTrue(turretRec.splittingSuppressed);
+        assertTrue(adapter.getRecord(room.proxyHostSublevelId()).splittingSuppressed);
+
+        assertEquals(RoomState.OPENING, room.state());
+        assertEquals(0.0f, room.openProgress(), 0.001f);
+
+        List<CutawayRoom.ProxyWrite> batch1 = room.tick(101L, adapter);
+        assertEquals(2, batch1.size());
+        assertEquals(RoomState.OPENING, room.state());
+        assertEquals(0.5f, room.openProgress(), 0.001f);
+
+        List<CutawayRoom.ProxyWrite> batch2 = room.tick(102L, adapter);
+        assertEquals(2, batch2.size());
+        assertEquals(RoomState.ACTIVE, room.state());
+        assertEquals(1.0f, room.openProgress(), 0.001f);
+
+        // Collapse cleans up everything cleanly
+        ViewPreset preset = room.collapse(adapter, false);
+        assertEquals(RoomState.CLOSED, room.state());
+        assertFalse(adapter.exists(room.proxyHostSublevelId()));
+        assertFalse(hullRec.physicsFrozen);
+        assertFalse(hullRec.splittingSuppressed);
+        assertFalse(turretRec.physicsFrozen);
+        assertFalse(turretRec.splittingSuppressed);
+        assertEquals(hull, preset.rootTargetId());
+    }
+
+    @Test
+    void chunkUnloadSplitPausesRoomAndIdleAutoCollapseProtectsInvalidWipBlocks() {
+        HeadlessSublevelAdapter adapter = new HeadlessSublevelAdapter();
+        UUID hull = UUID.randomUUID();
+        HeadlessSublevelAdapter.SublevelRecord hullRec = adapter.registerSublevel(
+            hull, "hull", new SublevelPose(0, 64, 0, 0, 0, 0)
+        );
+        hullRec.blocks.put(new IntVec3(0, 0, 0), BlockData.solid("minecraft:stone"));
+        hullRec.blocks.put(new IntVec3(1, 0, 0), BlockData.nonTiltable("minecraft:torch", java.util.Map.of(), false));
+
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.COMPACT_SEAMS, 10_000, 50, 100, 4, 0L, adapter);
+        room.tick(1L, adapter);
+        assertEquals(RoomState.ACTIVE, room.state());
+
+        // Unexpected chunk unload -> safe-pauses instead of throwing
+        hullRec.chunksLoaded = false;
+        room.tick(2L, adapter);
+        assertEquals(RoomState.PAUSED_UNLOADED, room.state());
+        hullRec.chunksLoaded = true;
+        room.tick(3L, adapter);
+        assertEquals(RoomState.ACTIVE, room.state());
+
+        // Idle timeout elapsed, but floating torch has canSurvive=false -> MUST stay parked!
+        Optional<ViewPreset> blockedCollapse = room.tryIdleAutoCollapse(20_000L, 12_000L, adapter);
+        assertTrue(blockedCollapse.isEmpty());
+        assertEquals(RoomState.ACTIVE, room.state());
+
+        // Fix the floating torch -> now clean idle room auto-collapses into a ViewPreset!
+        hullRec.blocks.put(new IntVec3(1, 0, 0), BlockData.solid("minecraft:stone"));
+        Optional<ViewPreset> autoCollapsed = room.tryIdleAutoCollapse(20_000L, 12_000L, adapter);
+        assertTrue(autoCollapsed.isPresent());
+        assertEquals(RoomState.CLOSED, room.state());
+    }
+
+    @Test
+    void seamWidenAutoNudgesAroundObstacleAndAbortsWhenBoxedIn() {
+        HeadlessSublevelAdapter adapter = new HeadlessSublevelAdapter();
+        UUID hull = UUID.randomUUID();
+        HeadlessSublevelAdapter.SublevelRecord hullRec = adapter.registerSublevel(
+            hull, "hull", new SublevelPose(0, 64, 0, 0, 0, 0)
+        );
+        hullRec.blocks.put(new IntVec3(0, 0, 0), BlockData.solid("minecraft:stone"));
+        hullRec.blocks.put(new IntVec3(1, 0, 0), BlockData.solid("minecraft:stone"));
+
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.COMPACT_SEAMS, 10_000, 50, 100, 4, 0L, adapter);
+        room.tick(1L, adapter);
+
+        SublevelPose poseBefore = adapter.getPose(room.proxyHostSublevelId());
+        int px = (int) Math.floor(poseBefore.x());
+        int py = (int) Math.floor(poseBefore.y());
+        int pz = (int) Math.floor(poseBefore.z());
+
+        // Place a wall right where the widened seam's +X block would land
+        adapter.addWorldObstacle(new IntBounds(new IntVec3(px + 2, py, pz - 1), new IntVec3(px + 4, py, pz + 1)));
+
+        CutawayRoom.SeamChangeResult nudged = room.widenSeam(Axis3D.X, 1, 2, 10L, adapter);
+        assertTrue(nudged.success());
+        assertEquals(TerrainClearanceSolver.Status.AUTO_NUDGED, nudged.clearanceStatus());
+        assertEquals(new IntVec3(0, 1, 0), nudged.nudgeOffset());
+
+        // Completely enclose proxy -> widening MUST abort cleanly
+        adapter.addWorldObstacle(new IntBounds(new IntVec3(px - 20, py - 20, pz - 20), new IntVec3(px + 20, py + 20, pz + 20)));
+        CutawayRoom.SeamChangeResult blocked = room.widenSeam(Axis3D.X, 1, 2, 20L, adapter);
+        assertFalse(blocked.success());
+        assertEquals(TerrainClearanceSolver.Status.BLOCKED, blocked.clearanceStatus());
+    }
+}

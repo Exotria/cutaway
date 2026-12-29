@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "package": "io.github.exotria.cutaway.mc.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "minVersion": "0.8",
+  "mixins": [
+    "LevelChunkSetBlockStateMixin",
+    "LevelSendBlockUpdatedMixin",
+    "AbstractContainerMenuStillValidMixin",
+    "BlockBehaviourCanSurviveMixin",
+    "SubLevelHeatMapManagerMixin"
+  ],
+  "client": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

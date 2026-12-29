@@ -1,0 +1,68 @@
+package io.github.exotria.cutaway.core.room;
+
+import io.github.exotria.cutaway.core.math.Axis3D;
+import io.github.exotria.cutaway.core.transform.SelectionSet;
+
+import java.util.UUID;
+
+/**
+ * Per-player state inside an ownerless {@link CutawayRoom} (Design Doc Section 2A & Section 6).
+ * Moving your Drafting Floor or Y-Ceiling Clip never affects teammates sharing the same ProxyView.
+ */
+public final class PlayerRoomState {
+
+    public record SymmetryPlane(Axis3D axis, int coord) {}
+
+    private final UUID playerUuid;
+    private final String playerName;
+    private final int selectionColor;
+    private SelectionSet activeSelection;
+    private Integer draftingFloorY;
+    private Integer ceilingClipOffset;
+    private ViewFilter viewFilter = ViewFilter.ALL;
+    private SymmetryPlane symmetryPlane;
+
+    public PlayerRoomState(UUID playerUuid, String playerName, int selectionColor, UUID defaultSublevelId) {
+        this.playerUuid = playerUuid;
+        this.playerName = playerName;
+        this.selectionColor = selectionColor;
+        this.activeSelection = new SelectionSet(defaultSublevelId);
+    }
+
+    public UUID playerUuid() { return playerUuid; }
+    public String playerName() { return playerName; }
+    public int selectionColor() { return selectionColor; }
+    public SelectionSet activeSelection() { return activeSelection; }
+    public Integer draftingFloorY() { return draftingFloorY; }
+    public Integer ceilingClipOffset() { return ceilingClipOffset; }
+    public ViewFilter viewFilter() { return viewFilter; }
+    public SymmetryPlane symmetryPlane() { return symmetryPlane; }
+
+    public void setActiveSelection(SelectionSet selection) {
+        this.activeSelection = selection;
+    }
+
+    public void setDraftingFloorY(Integer y) {
+        this.draftingFloorY = y;
+    }
+
+    public void stepDraftingFloor(int deltaY, int defaultY) {
+        if (this.draftingFloorY == null) {
+            this.draftingFloorY = defaultY;
+        } else {
+            this.draftingFloorY += deltaY;
+        }
+    }
+
+    public void setCeilingClipOffset(Integer offset) {
+        this.ceilingClipOffset = offset;
+    }
+
+    public void setViewFilter(ViewFilter filter) {
+        this.viewFilter = filter == null ? ViewFilter.ALL : filter;
+    }
+
+    public void setSymmetryPlane(SymmetryPlane symmetryPlane) {
+        this.symmetryPlane = symmetryPlane;
+    }
+}
