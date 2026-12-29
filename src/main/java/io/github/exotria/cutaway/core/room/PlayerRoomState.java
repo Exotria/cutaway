@@ -7,7 +7,7 @@ import java.util.UUID;
 
 /**
  * Per-player state inside an ownerless {@link CutawayRoom} (Design Doc Section 2A & Section 6).
- * Moving your Drafting Floor or Y-Ceiling Clip never affects teammates sharing the same ProxyView.
+ * Moving your Drafting Floor, Y-Ceiling Clip, Dim Unselected, or Pivot mode never affects teammates.
  */
 public final class PlayerRoomState {
 
@@ -21,6 +21,8 @@ public final class PlayerRoomState {
     private Integer ceilingClipOffset;
     private ViewFilter viewFilter = ViewFilter.ALL;
     private SymmetryPlane symmetryPlane;
+    private boolean dimUnselected = false;
+    private boolean useHingePivot = false;
 
     public PlayerRoomState(UUID playerUuid, String playerName, int selectionColor, UUID defaultSublevelId) {
         this.playerUuid = playerUuid;
@@ -37,6 +39,8 @@ public final class PlayerRoomState {
     public Integer ceilingClipOffset() { return ceilingClipOffset; }
     public ViewFilter viewFilter() { return viewFilter; }
     public SymmetryPlane symmetryPlane() { return symmetryPlane; }
+    public boolean dimUnselected() { return dimUnselected; }
+    public boolean useHingePivot() { return useHingePivot; }
 
     public void setActiveSelection(SelectionSet selection) {
         this.activeSelection = selection;
@@ -58,11 +62,33 @@ public final class PlayerRoomState {
         this.ceilingClipOffset = offset;
     }
 
+    public void stepCeilingClip(int delta, int defaultOffset) {
+        if (this.ceilingClipOffset == null) {
+            this.ceilingClipOffset = Math.max(1, defaultOffset);
+        } else {
+            this.ceilingClipOffset = Math.max(1, this.ceilingClipOffset + delta);
+        }
+    }
+
     public void setViewFilter(ViewFilter filter) {
         this.viewFilter = filter == null ? ViewFilter.ALL : filter;
     }
 
+    public ViewFilter cycleViewFilter() {
+        ViewFilter[] all = ViewFilter.values();
+        this.viewFilter = all[(this.viewFilter.ordinal() + 1) % all.length];
+        return this.viewFilter;
+    }
+
     public void setSymmetryPlane(SymmetryPlane symmetryPlane) {
         this.symmetryPlane = symmetryPlane;
+    }
+
+    public void setDimUnselected(boolean dimUnselected) {
+        this.dimUnselected = dimUnselected;
+    }
+
+    public void setUseHingePivot(boolean useHingePivot) {
+        this.useHingePivot = useHingePivot;
     }
 }

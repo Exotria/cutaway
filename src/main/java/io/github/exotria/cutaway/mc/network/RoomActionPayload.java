@@ -28,6 +28,8 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         TOGGLE_OVERLAY_COM,
         ROTATE_SELECTION_Y_CW,
         ROTATE_SELECTION_Y_CCW,
+        ROTATE_SELECTION_X_CW,
+        ROTATE_SELECTION_Z_CW,
         MIRROR_SELECTION_X,
         MIRROR_SELECTION_Z,
         STEP_TICK_1,
@@ -35,7 +37,22 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         TOGGLE_LIVE_TICK,
         REVERT_ENTRY,
         REDO_ENTRY,
-        CLEAR_SELECTION
+        CLEAR_SELECTION,
+        // Milestone 3 additions: Virtual Floor, Ceiling Clip, Filters, CAD & Blueprints
+        TOGGLE_DRAFTING_FLOOR,
+        FLOOR_UP,
+        FLOOR_DOWN,
+        TOGGLE_CEILING_CLIP,
+        CEILING_UP,
+        CEILING_DOWN,
+        CYCLE_VIEW_FILTER,
+        TOGGLE_DIM_UNSELECTED,
+        TOGGLE_HINGE_PIVOT,
+        TOGGLE_SYMMETRY_PLANE,
+        SELECT_Y_SLICE,
+        SELECT_CONNECTED,
+        EXPORT_BLUEPRINT,
+        PING_TWIN
     }
 
     public static final Type<RoomActionPayload> TYPE =

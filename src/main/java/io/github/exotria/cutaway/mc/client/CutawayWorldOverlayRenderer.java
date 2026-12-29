@@ -2,10 +2,13 @@ package io.github.exotria.cutaway.mc.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import io.github.exotria.cutaway.core.math.DraftingFloorMath;
+import io.github.exotria.cutaway.core.math.IntBounds;
 import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
+import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -29,6 +32,9 @@ import java.util.List;
  * <ul>
  *   <li>Shared per-player selection boxes on both real and proxy models</li>
  *   <li>Tier 1 always-on pulsing red {@code canSurvive} warning boxes</li>
+ *   <li>Personal translucent {@code Drafting Floor} drafting grid</li>
+ *   <li>Ping Twin tracer beams connecting real block &lt;-&gt; exploded proxy twin</li>
+ *   <li>Timeline hover-to-highlight boxes + directional Push/Pull arrows &amp; curved X/Y/Z rotation arcs</li>
  *   <li>Brief sliding wireframe pulses along shifted seam planes</li>
  *   <li>Stride-aligned placement wireframe target (cyan when valid, red when occupied across seam)</li>
  * </ul>
@@ -46,7 +52,10 @@ public final class CutawayWorldOverlayRenderer {
 
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
         List<ClientOverlayState.ActivePulse> pulses = ClientOverlayState.snapshotActivePulses();
-        if (!snap.hasRoom() && pulses.isEmpty()) {
+        List<ClientOverlayState.ActivePing> pings = ClientOverlayState.snapshotActivePings();
+        RoomSnapshotPayload.TimelineRow hoveredRow = ClientOverlayState.hoveredTimelineRow();
+
+        if (!snap.hasRoom() && pulses.isEmpty() && pings.isEmpty() && hoveredRow == null) {
             return;
         }
 
@@ -86,13 +95,40 @@ public final class CutawayWorldOverlayRenderer {
                     LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.025), 1.0f, 0.15f, 0.15f, pulse);
                 }
             }
+
+            // 3. Personal Virtual Drafting Floor blueprint grid
+            CutawayRoomManager.VirtualFloorSpec floorSpec = ClientOverlayState.virtualFloorSpec();
+            if (floorSpec != null && floorSpec.floorY() != null && floorSpec.proxyWorldBounds() != null) {
+                renderDraftingFloorGrid(poseStack, lines, floorSpec.proxyWorldBounds(), floorSpec.floorY(), alpha * 0.7f);
+            }
         }
 
-        // 3. Sliding wireframe seam pulses
+        // 4. Ping Twin tracer beams (real <-> proxy)
+        long now = System.currentTimeMillis();
+        for (ClientOverlayState.ActivePing ping : pings) {
+            float fade = Math.max(0.0f, 1.0f - (now - ping.createdAtMs()) / 1600.0f);
+            float r = ((ping.color() >> 16) & 0xFF) / 255.0f;
+            float g = ((ping.color() >> 8) & 0xFF) / 255.0f;
+            float b = (ping.color() & 0xFF) / 255.0f;
+            LevelRenderer.renderLineBox(poseStack, lines, new AABB(ping.realPos()).inflate(0.04), r, g, b, fade);
+            LevelRenderer.renderLineBox(poseStack, lines, new AABB(ping.proxyPos()).inflate(0.04), r, g, b, fade);
+            drawSegment(
+                poseStack, lines,
+                ping.realPos().getX() + 0.5f, ping.realPos().getY() + 0.5f, ping.realPos().getZ() + 0.5f,
+                ping.proxyPos().getX() + 0.5f, ping.proxyPos().getY() + 0.5f, ping.proxyPos().getZ() + 0.5f,
+                r, g, b, fade
+            );
+        }
+
+        // 5. Timeline Hover-to-Highlight + Directional Push/Pull Arrows & Curved X/Y/Z Rotation Arcs
+        if (hoveredRow != null) {
+            renderTimelineHoverOverlay(poseStack, lines, hoveredRow);
+        }
+
+        // 6. Sliding wireframe seam pulses
         float pulseIntensity = CutawayConfig.CLIENT_SPEC.isLoaded()
             ? CutawayConfig.CLIENT.seamPulseIntensity.get().floatValue()
             : 0.85f;
-        long now = System.currentTimeMillis();
         for (ClientOverlayState.ActivePulse p : pulses) {
             float progress = Math.min(1.0f, (now - p.createdAtMs()) / 400.0f);
             float fade = (1.0f - progress) * pulseIntensity;
@@ -110,6 +146,112 @@ public final class CutawayWorldOverlayRenderer {
 
         poseStack.popPose();
         buffers.endBatch(RenderType.lines());
+    }
+
+    private static void renderDraftingFloorGrid(
+        PoseStack poseStack,
+        VertexConsumer lines,
+        IntBounds proxyBounds,
+        int floorY,
+        float alpha
+    ) {
+        IntBounds fp = DraftingFloorMath.floorFootprint(proxyBounds, floorY);
+        float y = floorY + 0.0625f;
+        float minX = fp.min().x();
+        float maxX = fp.max().x() + 1.0f;
+        float minZ = fp.min().z();
+        float maxZ = fp.max().z() + 1.0f;
+
+        // Outer brass perimeter frame
+        LevelRenderer.renderLineBox(poseStack, lines, new AABB(minX, floorY, minZ, maxX, y, maxZ), 0.90f, 0.72f, 0.28f, alpha);
+
+        // Interior blueprint grid lines (every 2 blocks for visual clarity)
+        for (int x = fp.min().x(); x <= fp.max().x() + 1; x += 2) {
+            drawSegment(poseStack, lines, x, y, minZ, x, y, maxZ, 0.35f, 0.78f, 1.0f, alpha * 0.65f);
+        }
+        for (int z = fp.min().z(); z <= fp.max().z() + 1; z += 2) {
+            drawSegment(poseStack, lines, minX, y, z, maxX, y, z, 0.35f, 0.78f, 1.0f, alpha * 0.65f);
+        }
+    }
+
+    private static void renderTimelineHoverOverlay(
+        PoseStack poseStack,
+        VertexConsumer lines,
+        RoomSnapshotPayload.TimelineRow row
+    ) {
+        float r = ((row.actorColor() >> 16) & 0xFF) / 255.0f;
+        float g = ((row.actorColor() >> 8) & 0xFF) / 255.0f;
+        float b = (row.actorColor() & 0xFF) / 255.0f;
+        List<BlockPos> coords = row.footprintProxyCoords();
+        if (coords.isEmpty()) return;
+
+        double sumX = 0, sumY = 0, sumZ = 0;
+        for (BlockPos pos : coords) {
+            LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.03), r, g, b, 0.95f);
+            sumX += pos.getX() + 0.5;
+            sumY += pos.getY() + 0.5;
+            sumZ += pos.getZ() + 0.5;
+        }
+        float cx = (float) (sumX / coords.size());
+        float cy = (float) (sumY / coords.size());
+        float cz = (float) (sumZ / coords.size());
+
+        if ("TRANSLATE".equals(row.visualOpType())) {
+            BlockPos d = row.visualDeltaOrPivot();
+            float ex = cx + d.getX() * 1.6f;
+            float ey = cy + d.getY() * 1.6f;
+            float ez = cz + d.getZ() * 1.6f;
+            drawSegment(poseStack, lines, cx, cy, cz, ex, ey, ez, 1.0f, 0.85f, 0.25f, 1.0f);
+            LevelRenderer.renderLineBox(poseStack, lines, new AABB(ex - 0.12, ey - 0.12, ez - 0.12, ex + 0.12, ey + 0.12, ez + 0.12), 1.0f, 0.85f, 0.25f, 1.0f);
+        } else if ("ROTATE".equals(row.visualOpType())) {
+            BlockPos pivot = row.visualDeltaOrPivot();
+            float px = pivot.getX() + 0.5f;
+            float py = pivot.getY() + 0.5f;
+            float pz = pivot.getZ() + 0.5f;
+            // Color-coded axis arc: Red=X, Green=Y, Blue=Z (Design Doc Section 7C)
+            float ar = row.visualAxisOrdinal() == 0 ? 1.0f : 0.25f;
+            float ag = row.visualAxisOrdinal() == 1 ? 1.0f : 0.25f;
+            float ab = row.visualAxisOrdinal() == 2 ? 1.0f : 0.25f;
+            int segments = 12;
+            float radius = 1.6f;
+            double sweep = (Math.PI / 2.0) * (row.visualQuarterTurns() == 0 ? 1 : row.visualQuarterTurns());
+            for (int i = 0; i < segments; i++) {
+                double a0 = (sweep * i) / segments;
+                double a1 = (sweep * (i + 1)) / segments;
+                float[] p0 = arcPoint(row.visualAxisOrdinal(), px, py, pz, radius, a0);
+                float[] p1 = arcPoint(row.visualAxisOrdinal(), px, py, pz, radius, a1);
+                drawSegment(poseStack, lines, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], ar, ag, ab, 1.0f);
+            }
+        }
+    }
+
+    private static float[] arcPoint(int axisOrdinal, float px, float py, float pz, float radius, double angle) {
+        float c = (float) Math.cos(angle) * radius;
+        float s = (float) Math.sin(angle) * radius;
+        return switch (axisOrdinal) {
+            case 0 -> new float[] { px, py + c, pz + s }; // X-axis pitch arc
+            case 2 -> new float[] { px + c, py + s, pz }; // Z-axis roll arc
+            default -> new float[] { px + c, py, pz + s }; // Y-axis yaw arc
+        };
+    }
+
+    private static void drawSegment(
+        PoseStack poseStack,
+        VertexConsumer lines,
+        float x0, float y0, float z0,
+        float x1, float y1, float z1,
+        float r, float g, float b, float a
+    ) {
+        PoseStack.Pose pose = poseStack.last();
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float dz = z1 - z0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        float nx = len > 1e-4f ? dx / len : 0f;
+        float ny = len > 1e-4f ? dy / len : 1f;
+        float nz = len > 1e-4f ? dz / len : 0f;
+        lines.addVertex(pose, x0, y0, z0).setColor(r, g, b, a).setNormal(pose, nx, ny, nz);
+        lines.addVertex(pose, x1, y1, z1).setColor(r, g, b, a).setNormal(pose, nx, ny, nz);
     }
 
     /**
