@@ -1,6 +1,7 @@
 {
   "itemGroup.cutaway": "Cutaway Drafting",
   "block.cutaway.proxy_block": "Cutaway Proxy",
+  "block.cutaway.proxy_anchor": "Cutaway Proxy Anchor",
   "block.cutaway.drafting_console": "Drafting Console",
   "item.cutaway.drafting_multitool": "Drafting Multitool",
   "item.cutaway.recursive_honey_glue": "Recursive Honey Glue",

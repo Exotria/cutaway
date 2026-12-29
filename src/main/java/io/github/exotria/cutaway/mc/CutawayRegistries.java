@@ -2,6 +2,7 @@ package io.github.exotria.cutaway.mc;
 
 import io.github.exotria.cutaway.mc.block.DraftingConsoleBlock;
 import io.github.exotria.cutaway.mc.block.DraftingConsoleBlockEntity;
+import io.github.exotria.cutaway.mc.block.ProxyAnchorBlock;
 import io.github.exotria.cutaway.mc.block.ProxyBlock;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.item.DraftingMultitoolItem;
@@ -51,6 +52,17 @@ public final class CutawayRegistries {
             .noCollission()
             .dynamicShape()
             .strength(1.0f, 3600000.0f)
+            .isSuffocating((state, level, pos) -> false)
+            .isViewBlocking((state, level, pos) -> false))
+    );
+
+    public static final DeferredBlock<ProxyAnchorBlock> PROXY_ANCHOR = BLOCKS.register(
+        "proxy_anchor",
+        () -> new ProxyAnchorBlock(BlockBehaviour.Properties.of()
+            .noOcclusion()
+            .dynamicShape()
+            .strength(-1.0f, 3600000.0f)
+            .noLootTable()
             .isSuffocating((state, level, pos) -> false)
             .isViewBlocking((state, level, pos) -> false))
     );

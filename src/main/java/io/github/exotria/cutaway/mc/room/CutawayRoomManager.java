@@ -16,6 +16,7 @@ import io.github.exotria.cutaway.core.room.CutawayRoom;
 import io.github.exotria.cutaway.core.room.OverlayFlag;
 import io.github.exotria.cutaway.core.room.PlayerRoomState;
 import io.github.exotria.cutaway.core.room.ProxyCluster;
+import io.github.exotria.cutaway.core.room.RoomState;
 import io.github.exotria.cutaway.core.room.TickMode;
 import io.github.exotria.cutaway.core.room.ViewPreset;
 import io.github.exotria.cutaway.core.timeline.SublevelCoord;
@@ -220,9 +221,25 @@ public final class CutawayRoomManager {
         List<CutawayRoom> snapshot = new ArrayList<>(roomsById.values());
 
         for (CutawayRoom room : snapshot) {
+            if (!adapter.exists(room.proxyHostSublevelId()) || !adapter.exists(room.rootTargetId())) {
+                ViewPreset collapsed = room.collapse(adapter, false);
+                unregisterRoom(room, collapsed);
+                for (PlayerRoomState member : room.players()) {
+                    ServerPlayer sp = level.getServer().getPlayerList().getPlayer(member.playerUuid());
+                    if (sp != null) {
+                        CutawayNetworking.sendToPlayer(sp, RoomSnapshotPayload.empty(false));
+                    }
+                }
+                continue;
+            }
+
+            RoomState prevState = room.state();
             List<CutawayRoom.ProxyWrite> batch = room.tick(now, adapter);
             if (!batch.isEmpty()) {
                 applyProxyWritesToMinecraft(room, batch);
+            }
+            if (prevState != room.state()) {
+                broadcastSnapshot(room);
             }
 
             Optional<ViewPreset> collapsed = room.tryIdleAutoCollapse(now, idleTimeout, adapter);
@@ -1016,18 +1033,20 @@ public final class CutawayRoomManager {
         ServerSubLevel proxySub = adapter.getSubLevel(proxyHostId);
         if (proxySub == null || proxySub.isRemoved()) return;
 
-        Set<BlockPos> writtenNonAir = new java.util.HashSet<>();
         SilentRemovalGuard.runInternalProxySync(() -> {
             BlockState proxyBlockState = CutawayRegistries.PROXY_BLOCK.get().defaultBlockState();
             for (CutawayRoom.ProxyWrite write : writes) {
                 BlockPos proxyPos = adapter.toPlotPos(proxyHostId, write.proxyPos());
                 adapter.ensurePlotChunkLoaded(proxySub, proxyPos);
                 if (write.state().air()) {
+                    if (adapter.isProxyAnchorPos(proxyHostId, proxyPos)) {
+                        continue;
+                    }
                     level.removeBlockEntity(proxyPos);
                     level.setBlock(proxyPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
                 } else {
+                    adapter.relocateProxyAnchorIfNeeded(proxyHostId, proxyPos);
                     level.setBlock(proxyPos, proxyBlockState, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
-                    writtenNonAir.add(proxyPos.immutable());
                     if (level.getBlockEntity(proxyPos) instanceof ProxyBlockEntity proxyBe) {
                         BlockPos realPos = adapter.toPlotPos(write.targetSublevelId(), write.targetLocalPos());
                         BlockState realState = level.getBlockState(realPos);
@@ -1036,7 +1055,6 @@ public final class CutawayRoomManager {
                 }
             }
         });
-        adapter.consumeUnusedProxySeedIfNeeded(proxyHostId, writtenNonAir);
         proxySub.getPlot().updateBoundingBox();
         proxySub.updateBoundingBox();
     }

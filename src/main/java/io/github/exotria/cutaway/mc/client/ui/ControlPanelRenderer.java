@@ -57,7 +57,9 @@ public final class ControlPanelRenderer {
             g.fill(tx + 3, ty + yShift + 4, tx + 5, ty + yShift + 6, RIVET_COLOR);
             g.fill(tx + tabWidth - 7, ty + yShift + 4, tx + tabWidth - 5, ty + yShift + 6, RIVET_COLOR);
             int labelColor = active ? 0xFF1F160A : 0xFFEEDDBB;
-            g.drawCenteredString(font, TAB_LABELS[i], tx + (tabWidth - 2) / 2, ty + yShift + 6, labelColor);
+            String tabLabel = TAB_LABELS[i];
+            int labelX = tx + (tabWidth - 2 - font.width(tabLabel)) / 2;
+            g.drawString(font, tabLabel, labelX, ty + yShift + 6, labelColor, !active);
         }
 
         // 2. Riveted Brass Outer Frame
