@@ -101,6 +101,7 @@ dependencies {
     compileOnly("dev.simulated_team.simulated:simulated-neoforge-${minecraft_version}:${simulated_version}") {
         transitive = false
     }
+    compileOnly("maven.modrinth:jade:15.10.6+neoforge")
 
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")

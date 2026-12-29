@@ -23,7 +23,7 @@ public final class CutawayNetworking {
     private CutawayNetworking() {}
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(CutawayMod.MOD_ID).versioned("5");
+        PayloadRegistrar registrar = event.registrar(CutawayMod.MOD_ID).versioned("6");
 
         registrar.playToClient(
             SeamPulsePayload.TYPE,
@@ -35,6 +35,12 @@ public final class CutawayNetworking {
             RoomSnapshotPayload.TYPE,
             RoomSnapshotPayload.STREAM_CODEC,
             (payload, context) -> context.enqueueWork(() -> ClientOverlayState.applySnapshot(payload))
+        );
+
+        registrar.playToClient(
+            ActiveRoomsBeaconPayload.TYPE,
+            ActiveRoomsBeaconPayload.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(() -> ClientOverlayState.applyRoomBeacons(payload))
         );
 
         registrar.playToClient(
@@ -91,6 +97,10 @@ public final class CutawayNetworking {
     }
 
     public static void sendToPlayer(ServerPlayer player, RoomSnapshotPayload payload) {
+        PacketDistributor.sendToPlayer(player, payload);
+    }
+
+    public static void sendToPlayer(ServerPlayer player, ActiveRoomsBeaconPayload payload) {
         PacketDistributor.sendToPlayer(player, payload);
     }
 

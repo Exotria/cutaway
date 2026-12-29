@@ -8,21 +8,29 @@ import io.github.exotria.cutaway.core.room.OverlayFlag;
 import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
+import io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderHighlightEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
@@ -38,6 +46,7 @@ import java.util.List;
  *   <li>Synchronized 3D Center of Mass (CoM) crosshairs (real + proxy)</li>
  *   <li>Timed Diagnostic Flashes (Auto-Glue ground blockers, Auto-Glue boxes, Dry-Run changes &amp; grey skipped BEs)</li>
  *   <li>Personal translucent {@code Drafting Floor} grid, Ping Twin tracers, Timeline arrows, and seam pulses</li>
+ *   <li>External 3D blueprint boundary, tether, floating nameplate, and HUD banner for outsiders near active rooms</li>
  * </ul>
  */
 public final class CutawayWorldOverlayRenderer {
@@ -52,12 +61,21 @@ public final class CutawayWorldOverlayRenderer {
         if (mc.level == null) return;
 
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
+        List<ActiveRoomsBeaconPayload.RoomBeacon> beacons = ClientOverlayState.roomBeacons();
         List<ClientOverlayState.ActivePulse> pulses = ClientOverlayState.snapshotActivePulses();
         List<ClientOverlayState.ActivePing> pings = ClientOverlayState.snapshotActivePings();
         List<ClientOverlayState.ActiveFlash> flashes = ClientOverlayState.snapshotActiveFlashes();
         RoomSnapshotPayload.TimelineRow hoveredRow = ClientOverlayState.hoveredTimelineRow();
 
-        if (!snap.hasRoom() && pulses.isEmpty() && pings.isEmpty() && flashes.isEmpty() && hoveredRow == null) {
+        boolean hasExternalBeacons = false;
+        for (ActiveRoomsBeaconPayload.RoomBeacon b : beacons) {
+            if (!b.localPlayerJoined()) {
+                hasExternalBeacons = true;
+                break;
+            }
+        }
+
+        if (!snap.hasRoom() && !hasExternalBeacons && pulses.isEmpty() && pings.isEmpty() && flashes.isEmpty() && hoveredRow == null) {
             return;
         }
 
@@ -218,8 +236,187 @@ public final class CutawayWorldOverlayRenderer {
             LevelRenderer.renderLineBox(poseStack, lines, plane, 0.95f, 0.78f, 0.30f, fade);
         }
 
+        // 11. External Room Indicator (3D perimeter frame + dashed tether) for players NOT in the room
+        if (hasExternalBeacons) {
+            float pulse = 0.60f + 0.30f * (float) Math.sin(now * 0.004);
+            for (ActiveRoomsBeaconPayload.RoomBeacon beacon : beacons) {
+                if (beacon.localPlayerJoined()) continue;
+                renderExternalRoomBoundary(poseStack, lines, beacon, pulse);
+            }
+        }
+
         poseStack.popPose();
         buffers.endBatch(RenderType.lines());
+
+        // 12. Floating billboarded world-space entrance label over active rooms for outsiders
+        if (hasExternalBeacons) {
+            Camera camera = event.getCamera();
+            for (ActiveRoomsBeaconPayload.RoomBeacon beacon : beacons) {
+                if (beacon.localPlayerJoined()) continue;
+                renderExternalRoomBillboard(poseStack, buffers, mc.font, camera, beacon);
+            }
+            buffers.endBatch();
+        }
+    }
+
+    /**
+     * Renders a compact Create-styled proximity HUD prompt at the top of the screen when the player
+     * is near (or looking at) an active Cutaway room that they have not yet entered.
+     */
+    public static void onRenderGui(RenderGuiEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) {
+            return;
+        }
+        List<ActiveRoomsBeaconPayload.RoomBeacon> beacons = ClientOverlayState.roomBeacons();
+        if (beacons.isEmpty()) {
+            return;
+        }
+
+        boolean lookingAtProxy = false;
+        HitResult hit = mc.hitResult;
+        if (hit instanceof BlockHitResult bhr && hit.getType() == HitResult.Type.BLOCK) {
+            lookingAtProxy = mc.level.getBlockState(bhr.getBlockPos()).is(CutawayRegistries.PROXY_BLOCK.get());
+        }
+
+        ActiveRoomsBeaconPayload.RoomBeacon nearest = null;
+        double nearestDistSq = Double.MAX_VALUE;
+        Vec3 eye = mc.player.getEyePosition();
+        for (ActiveRoomsBeaconPayload.RoomBeacon b : beacons) {
+            if (b.localPlayerJoined()) continue;
+            double cx = (b.proxyMin().getX() + b.proxyMax().getX() + 1.0) * 0.5;
+            double cy = (b.proxyMin().getY() + b.proxyMax().getY() + 1.0) * 0.5;
+            double cz = (b.proxyMin().getZ() + b.proxyMax().getZ() + 1.0) * 0.5;
+            double dSq = eye.distanceToSqr(cx, cy, cz);
+            double realSq = eye.distanceToSqr(
+                b.realCenter().getX() + 0.5, b.realCenter().getY() + 0.5, b.realCenter().getZ() + 0.5
+            );
+            double best = Math.min(dSq, realSq);
+            if (best < nearestDistSq) {
+                nearestDistSq = best;
+                nearest = b;
+            }
+        }
+
+        if (nearest == null || (!lookingAtProxy && nearestDistSq > 32.0 * 32.0)) {
+            return;
+        }
+
+        GuiGraphics g = event.getGuiGraphics();
+        Font font = mc.font;
+        int distMeters = (int) Math.round(Math.sqrt(nearestDistSq));
+        String title = lookingAtProxy
+            ? "\u2726 Active Cutaway Drafting Room"
+            : "\u2726 Cutaway Drafting Room Nearby (" + distMeters + "m)";
+        String subtitle = lookingAtProxy
+            ? "Right-Click this proxy block to enter & collaborate"
+            : "Right-Click the glowing proxy workspace or contraption to enter";
+        String members = nearest.memberCount() > 0 ? "Active: " + nearest.membersLabel() : "Open workspace";
+
+        int textW = Math.max(font.width(title), Math.max(font.width(subtitle), font.width(members)));
+        int boxW = Math.min(g.guiWidth() - 16, textW + 22);
+        int boxH = 34;
+        int left = (g.guiWidth() - boxW) / 2;
+        int top = 12;
+
+        g.fill(left, top, left + boxW, top + boxH, 0xCC112235);
+        g.renderOutline(left, top, boxW, boxH, lookingAtProxy ? 0xFF5EC8FF : 0xFFD2A84C);
+        g.fill(left + 1, top + 1, left + boxW - 1, top + 13, 0x771C3854);
+
+        g.drawCenteredString(font, title, left + boxW / 2, top + 3, 0xFFFFE5A8);
+        g.drawCenteredString(font, subtitle, left + boxW / 2, top + 15, lookingAtProxy ? 0xFF8BE4FF : 0xFFE3EEF8);
+
+        g.pose().pushPose();
+        g.pose().translate(left + boxW / 2.0f, top + 25.5f, 0);
+        g.pose().scale(0.80f, 0.80f, 1.0f);
+        g.drawString(font, members, -font.width(members) / 2, 0, 0xFF9EC4E2, false);
+        g.pose().popPose();
+    }
+
+    private static void renderExternalRoomBoundary(
+        PoseStack poseStack,
+        VertexConsumer lines,
+        ActiveRoomsBeaconPayload.RoomBeacon beacon,
+        float pulse
+    ) {
+        BlockPos lo = beacon.proxyMin();
+        BlockPos hi = beacon.proxyMax();
+        double minX = lo.getX() - 0.35;
+        double minY = lo.getY() - 0.35;
+        double minZ = lo.getZ() - 0.35;
+        double maxX = hi.getX() + 1.35;
+        double maxY = hi.getY() + 1.35;
+        double maxZ = hi.getZ() + 1.35;
+
+        // Soft blueprint cyan outer perimeter + warm brass inner trim
+        LevelRenderer.renderLineBox(
+            poseStack, lines, new AABB(minX, minY, minZ, maxX, maxY, maxZ),
+            0.30f, 0.82f, 1.0f, pulse * 0.72f
+        );
+        LevelRenderer.renderLineBox(
+            poseStack, lines, new AABB(minX + 0.08, minY + 0.08, minZ + 0.08, maxX - 0.08, maxY - 0.08, maxZ - 0.08),
+            0.95f, 0.78f, 0.32f, pulse * 0.45f
+        );
+
+        // Dashed tether linking the original frozen contraption to the active proxy workspace
+        float rx = beacon.realCenter().getX() + 0.5f;
+        float ry = beacon.realCenter().getY() + 0.5f;
+        float rz = beacon.realCenter().getZ() + 0.5f;
+        float px = (float) ((minX + maxX) * 0.5);
+        float py = (float) ((minY + maxY) * 0.5);
+        float pz = (float) ((minZ + maxZ) * 0.5);
+        int dashes = 10;
+        for (int i = 0; i < dashes; i += 2) {
+            float t0 = (float) i / dashes;
+            float t1 = (float) Math.min(dashes, i + 1) / dashes;
+            drawSegment(
+                poseStack, lines,
+                rx + (px - rx) * t0, ry + (py - ry) * t0, rz + (pz - rz) * t0,
+                rx + (px - rx) * t1, ry + (py - ry) * t1, rz + (pz - rz) * t1,
+                0.40f, 0.88f, 1.0f, pulse * 0.65f
+            );
+        }
+    }
+
+    private static void renderExternalRoomBillboard(
+        PoseStack poseStack,
+        MultiBufferSource buffers,
+        Font font,
+        Camera camera,
+        ActiveRoomsBeaconPayload.RoomBeacon beacon
+    ) {
+        double cx = (beacon.proxyMin().getX() + beacon.proxyMax().getX() + 1.0) * 0.5;
+        double cy = beacon.proxyMax().getY() + 1.85;
+        double cz = (beacon.proxyMin().getZ() + beacon.proxyMax().getZ() + 1.0) * 0.5;
+        Vec3 cam = camera.getPosition();
+        double distSq = cam.distanceToSqr(cx, cy, cz);
+        if (distSq > 64.0 * 64.0) {
+            return;
+        }
+
+        String line1 = beacon.memberCount() > 0
+            ? "\u2726 Cutaway Drafting Room (" + beacon.membersLabel() + ")"
+            : "\u2726 Cutaway Drafting Room";
+        String line2 = "Right-Click to Enter";
+
+        float scale = (float) Math.max(0.025, Math.min(0.055, Math.sqrt(distSq) * 0.0024));
+        poseStack.pushPose();
+        poseStack.translate(cx - cam.x, cy - cam.y, cz - cam.z);
+        poseStack.mulPose(camera.rotation());
+        poseStack.scale(scale, -scale, scale);
+
+        int bg = 0xB8112235;
+        float x1 = -font.width(line1) / 2.0f;
+        float x2 = -font.width(line2) / 2.0f;
+        font.drawInBatch(
+            Component.literal(line1), x1, -10, 0xFFFFE5A8, false,
+            poseStack.last().pose(), buffers, Font.DisplayMode.NORMAL, bg, LightTexture.FULL_BRIGHT
+        );
+        font.drawInBatch(
+            Component.literal(line2), x2, 1, 0xFF7BE3FF, false,
+            poseStack.last().pose(), buffers, Font.DisplayMode.NORMAL, bg, LightTexture.FULL_BRIGHT
+        );
+        poseStack.popPose();
     }
 
     private static void drawCrosshair(PoseStack poseStack, VertexConsumer lines, float cx, float cy, float cz, float arm) {

@@ -1,7 +1,5 @@
 package io.github.exotria.cutaway.mc;
 
-import io.github.exotria.cutaway.mc.block.DraftingConsoleBlock;
-import io.github.exotria.cutaway.mc.block.DraftingConsoleBlockEntity;
 import io.github.exotria.cutaway.mc.block.ProxyAnchorBlock;
 import io.github.exotria.cutaway.mc.block.ProxyBlock;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
@@ -10,12 +8,9 @@ import io.github.exotria.cutaway.mc.item.MultitoolMode;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.neoforged.bus.api.IEventBus;
@@ -67,19 +62,6 @@ public final class CutawayRegistries {
             .isViewBlocking((state, level, pos) -> false))
     );
 
-    public static final DeferredBlock<DraftingConsoleBlock> DRAFTING_CONSOLE = BLOCKS.register(
-        "drafting_console",
-        () -> new DraftingConsoleBlock(BlockBehaviour.Properties.of()
-            .strength(2.5f)
-            .sound(SoundType.WOOD)
-            .noOcclusion())
-    );
-
-    public static final DeferredItem<BlockItem> DRAFTING_CONSOLE_ITEM = ITEMS.registerSimpleBlockItem(
-        "drafting_console",
-        DRAFTING_CONSOLE
-    );
-
     public static final DeferredItem<DraftingMultitoolItem> DRAFTING_MULTITOOL = ITEMS.register(
         "drafting_multitool",
         () -> new DraftingMultitoolItem(new Item.Properties().stacksTo(1))
@@ -96,12 +78,6 @@ public final class CutawayRegistries {
             () -> BlockEntityType.Builder.of(ProxyBlockEntity::new, PROXY_BLOCK.get()).build(null)
         );
 
-    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<DraftingConsoleBlockEntity>> DRAFTING_CONSOLE_BE =
-        BLOCK_ENTITIES.register(
-            "drafting_console",
-            () -> BlockEntityType.Builder.of(DraftingConsoleBlockEntity::new, DRAFTING_CONSOLE.get()).build(null)
-        );
-
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> CUTAWAY_TAB = CREATIVE_TABS.register(
         "cutaway",
         () -> CreativeModeTab.builder()
@@ -110,7 +86,6 @@ public final class CutawayRegistries {
             .displayItems((params, output) -> {
                 output.accept(DRAFTING_MULTITOOL.get());
                 output.accept(RECURSIVE_HONEY_GLUE.get());
-                output.accept(DRAFTING_CONSOLE_ITEM.get());
             })
             .build()
     );

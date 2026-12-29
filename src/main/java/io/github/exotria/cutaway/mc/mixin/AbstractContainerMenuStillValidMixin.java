@@ -44,7 +44,7 @@ public abstract class AbstractContainerMenuStillValidMixin {
             if (!lvl.getBlockState(realPos).is(targetBlock)) {
                 return false;
             }
-            BlockPos proxyPos = target.proxyPos();
+            BlockPos proxyPos = target.proxyWorldPos();
             return player.distanceToSqr(proxyPos.getX() + 0.5, proxyPos.getY() + 0.5, proxyPos.getZ() + 0.5) <= 64.0;
         }, null);
         if (valid != null) {

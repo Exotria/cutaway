@@ -29,7 +29,6 @@ import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.CutawayTags;
 import io.github.exotria.cutaway.mc.SilentRemovalGuard;
-import io.github.exotria.cutaway.mc.block.DraftingConsoleBlockEntity;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.compat.create.CreateCompat;
 import io.github.exotria.cutaway.mc.network.CutawayNetworking;
@@ -66,13 +65,13 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Per-{@link ServerLevel} manager coordinating active {@link CutawayRoom}s, Mixin fast-path guards,
  * locked-physics tick gating, virtual Drafting Floor, Blueprint export, Allowlisted Dry-Run 1t,
- * Auto-Glue, Console chest-first drop routing, and Aeronautics telemetry.
+ * Auto-Glue, and Aeronautics telemetry.
  */
 public final class CutawayRoomManager {
 
     private static final Map<ServerLevel, CutawayRoomManager> MANAGERS = new ConcurrentHashMap<>();
 
-    public record ForwardedTarget(BlockPos proxyPos, BlockPos realPos, long tick) {}
+    public record ForwardedTarget(BlockPos proxyPos, BlockPos proxyWorldPos, BlockPos realPos, long tick) {}
     public record VirtualFloorSpec(Integer floorY, IntBounds proxyWorldBounds) {}
 
     private final ServerLevel level;
@@ -109,31 +108,12 @@ public final class CutawayRoomManager {
     }
 
     /**
-     * Routes a Survival drop into the nearest {@link DraftingConsoleBlockEntity} anchor chest
-     * within 12 blocks first, then to the player's inventory, then neatly at the player's feet.
+     * Routes a Survival drop directly into the player's inventory (or neatly at the player's feet on overflow).
      */
     public static void routeSurvivalDrop(ServerLevel level, Player player, BlockPos searchOrigin, ItemStack drop) {
         if (drop.isEmpty()) return;
         ItemStack remaining = drop.copy();
-
-        BlockPos center = player.blockPosition();
-        int r = 12;
-        outer:
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -4; dy <= 4; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    BlockPos p = center.offset(dx, dy, dz);
-                    if (!level.isLoaded(p)) continue;
-                    BlockEntity be = level.getBlockEntity(p);
-                    if (be instanceof DraftingConsoleBlockEntity console) {
-                        remaining = console.insertDrop(remaining);
-                        if (remaining.isEmpty()) break outer;
-                    }
-                }
-            }
-        }
-
-        if (!remaining.isEmpty() && !player.getInventory().add(remaining)) {
+        if (!player.getInventory().add(remaining)) {
             player.drop(remaining, false);
         }
     }
@@ -172,7 +152,14 @@ public final class CutawayRoomManager {
     }
 
     public void recordForwardedTarget(UUID playerUuid, BlockPos proxyPos, BlockPos realPos) {
-        activeForwardedTargets.put(playerUuid, new ForwardedTarget(proxyPos.immutable(), realPos.immutable(), level.getGameTime()));
+        ServerSubLevel proxySub = adapter.findSubLevelContaining(proxyPos);
+        BlockPos proxyWorld = proxySub != null
+            ? adapter.plotPosToWorldBlockPos(proxySub.getUniqueId(), proxyPos)
+            : proxyPos.immutable();
+        activeForwardedTargets.put(
+            playerUuid,
+            new ForwardedTarget(proxyPos.immutable(), proxyWorld.immutable(), realPos.immutable(), level.getGameTime())
+        );
     }
 
     public void clearForwardedTarget(UUID playerUuid) {
@@ -247,6 +234,27 @@ public final class CutawayRoomManager {
                 unregisterRoom(room, collapsed.get());
             }
         }
+        if (now % 20L == 0L) {
+            broadcastRoomBeacons();
+        }
+    }
+
+    /**
+     * Joins a player who is not yet a member of the active Cutaway room for {@code targetSublevelId},
+     * syncing their snapshot and updating external room beacons. Returns {@code true} if newly joined.
+     */
+    public boolean ensurePlayerJoined(ServerPlayer player, @Nullable UUID targetSublevelId) {
+        if (targetSublevelId == null) return false;
+        CutawayRoom room = roomsByTargetSublevel.get(targetSublevelId);
+        if (room == null) return false;
+        if (room.hasPlayer(player.getUUID())) {
+            return false;
+        }
+        room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
+        sendSnapshotToPlayer(player, false);
+        broadcastRoomBeacons();
+        player.displayClientMessage(Component.literal("Joined active Cutaway room."), true);
+        return true;
     }
 
     private void recoverDirtySessions() {
@@ -278,6 +286,7 @@ public final class CutawayRoomManager {
         if (existing != null) {
             existing.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
             sendSnapshotToPlayer(player, false);
+            broadcastRoomBeacons();
             player.displayClientMessage(Component.literal("Joined active Cutaway room."), true);
             return InteractionResult.SUCCESS;
         }
@@ -285,7 +294,7 @@ public final class CutawayRoomManager {
         try {
             CutawayRoom room = CutawayRoom.open(
                 targetId,
-                ViewMode.GLOBAL_STRIDE_2,
+                ViewMode.COMPACT_SEAMS,
                 CutawayConfig.SERVER.maxVolumeBlocks.get(),
                 CutawayConfig.SERVER.maxTimelineEntries.get(),
                 CutawayConfig.SERVER.blocksPerTickBudget.get(),
@@ -296,7 +305,7 @@ public final class CutawayRoomManager {
             room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
             registerRoom(room);
             sendSnapshotToPlayer(player, false);
-            player.displayClientMessage(Component.literal("Opening Cutaway room..."), true);
+            player.displayClientMessage(Component.literal("Opening Cutaway room (Compact Mode)..."), true);
             return InteractionResult.SUCCESS;
         } catch (RuntimeException ex) {
             player.displayClientMessage(Component.literal("Cannot open Cutaway room: " + ex.getMessage()), true);
@@ -315,9 +324,10 @@ public final class CutawayRoomManager {
         IntVec3 localReal = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
         int cutIndex = CoordinateMapper.seamCutIndexForFace(localReal, dir);
 
+        boolean negativeSide = dir.sign() > 0;
         CutawayRoom.SeamChangeResult res = reduce
-            ? room.reduceSeam(dir.axis(), cutIndex, 1, level.getGameTime(), adapter)
-            : room.widenSeam(dir.axis(), cutIndex, 1, level.getGameTime(), adapter);
+            ? room.reduceSeam(dir.axis(), cutIndex, 1, negativeSide, level.getGameTime(), adapter)
+            : room.widenSeam(dir.axis(), cutIndex, 1, negativeSide, level.getGameTime(), adapter);
 
         if (!res.success()) {
             player.displayClientMessage(Component.literal(res.message()), true);
@@ -743,6 +753,91 @@ public final class CutawayRoomManager {
             if (sp != null) {
                 CutawayNetworking.sendToPlayer(sp, buildSnapshot(room, sp, false));
             }
+        }
+        broadcastRoomBeacons();
+    }
+
+    /**
+     * Broadcasts lightweight active room bounds & membership flags to every player in this dimension
+     * so outsiders who have not yet entered a room see a clear external indicator & join prompt.
+     */
+    public void broadcastRoomBeacons() {
+        List<ServerPlayer> levelPlayers = level.players();
+        if (levelPlayers.isEmpty()) {
+            return;
+        }
+        if (roomsById.isEmpty()) {
+            io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload empty =
+                io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload.empty();
+            for (ServerPlayer sp : levelPlayers) {
+                CutawayNetworking.sendToPlayer(sp, empty);
+            }
+            return;
+        }
+
+        // Precompute static geometry for each active room once
+        record PrecomputedRoom(
+            CutawayRoom room,
+            BlockPos realCenter,
+            BlockPos proxyMin,
+            BlockPos proxyMax,
+            String membersLabel,
+            int memberCount
+        ) {}
+
+        List<PrecomputedRoom> precomputed = new ArrayList<>(roomsById.size());
+        for (CutawayRoom room : roomsById.values()) {
+            ProxyCluster root = room.rootCluster();
+            IntBounds proxyWorldBounds = adapter.toWorldBounds(room.proxyHostSublevelId(), root.expandedProxyBounds());
+            IntBounds realWorldBounds = adapter.toWorldBounds(room.rootTargetId(), root.realBounds());
+            BlockPos realCenter = new BlockPos(
+                (realWorldBounds.min().x() + realWorldBounds.max().x()) / 2,
+                (realWorldBounds.min().y() + realWorldBounds.max().y()) / 2,
+                (realWorldBounds.min().z() + realWorldBounds.max().z()) / 2
+            );
+            Collection<PlayerRoomState> members = room.players();
+            String label;
+            if (members.isEmpty()) {
+                label = "Open Room";
+            } else if (members.size() == 1) {
+                label = members.iterator().next().playerName();
+            } else {
+                label = members.iterator().next().playerName() + " +" + (members.size() - 1);
+            }
+            precomputed.add(new PrecomputedRoom(
+                room,
+                realCenter,
+                SableSublevelAdapter.toBlockPos(proxyWorldBounds.min()),
+                SableSublevelAdapter.toBlockPos(proxyWorldBounds.max()),
+                label,
+                members.size()
+            ));
+        }
+
+        for (ServerPlayer sp : levelPlayers) {
+            List<io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload.RoomBeacon> playerBeacons =
+                new ArrayList<>(precomputed.size());
+            for (PrecomputedRoom pr : precomputed) {
+                double cx = (pr.proxyMin.getX() + pr.proxyMax.getX()) * 0.5;
+                double cy = (pr.proxyMin.getY() + pr.proxyMax.getY()) * 0.5;
+                double cz = (pr.proxyMin.getZ() + pr.proxyMax.getZ()) * 0.5;
+                if (sp.distanceToSqr(cx, cy, cz) <= 128.0 * 128.0
+                    || sp.distanceToSqr(pr.realCenter.getX(), pr.realCenter.getY(), pr.realCenter.getZ()) <= 128.0 * 128.0) {
+                    playerBeacons.add(new io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload.RoomBeacon(
+                        pr.room.roomId(),
+                        pr.realCenter,
+                        pr.proxyMin,
+                        pr.proxyMax,
+                        pr.membersLabel,
+                        pr.memberCount,
+                        pr.room.hasPlayer(sp.getUUID())
+                    ));
+                }
+            }
+            CutawayNetworking.sendToPlayer(
+                sp,
+                new io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload(playerBeacons)
+            );
         }
     }
 
@@ -1189,6 +1284,7 @@ public final class CutawayRoomManager {
             roomsByTargetSublevel.put(subId, room);
         }
         CutawaySavedData.get(level).markRoomOpened(room.proxyHostSublevelId(), room.frozenSublevels());
+        broadcastRoomBeacons();
     }
 
     private void unregisterRoom(CutawayRoom room, ViewPreset preset) {
@@ -1198,6 +1294,7 @@ public final class CutawayRoomManager {
             roomsByTargetSublevel.remove(subId);
         }
         CutawaySavedData.get(level).markRoomClosed(room.proxyHostSublevelId(), room.frozenSublevels(), preset);
+        broadcastRoomBeacons();
     }
 
     private static Direction3D toDirection3D(Direction dir) {

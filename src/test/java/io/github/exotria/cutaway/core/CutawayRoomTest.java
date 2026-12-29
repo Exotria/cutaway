@@ -238,4 +238,46 @@ class CutawayRoomTest {
         assertTrue(res.success());
         assertFalse(proxyEverEmptiedDuringReprojection[0], "Reprojection must never transiently empty the proxy sublevel");
     }
+
+    @Test
+    void directionalSeamSeparationPushesClickedHalfAndKeepsOppositeHalfStationary() {
+        HeadlessSublevelAdapter adapter = new HeadlessSublevelAdapter();
+        UUID hull = UUID.randomUUID();
+        HeadlessSublevelAdapter.SublevelRecord hullRec = adapter.registerSublevel(
+            hull, "hull", new SublevelPose(0, 64, 0, 0, 0, 0)
+        );
+        IntVec3 left = new IntVec3(0, 0, 0);
+        IntVec3 right = new IntVec3(1, 0, 0);
+        hullRec.blocks.put(left, BlockData.solid("minecraft:stone"));
+        hullRec.blocks.put(right, BlockData.solid("minecraft:oak_planks"));
+
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.COMPACT_SEAMS, 10_000, 50, 100, 4, 0L, adapter);
+        room.tick(1L, adapter);
+        assertEquals(new IntVec3(0, 0, 0), room.rootCluster().mapper().toProxy(left));
+        assertEquals(new IntVec3(1, 0, 0), room.rootCluster().mapper().toProxy(right));
+
+        // Clicking the left block near the seam (pushNegativeSide = true) pushes the left block to -X while keeping right stationary
+        CutawayRoom.SeamChangeResult pushLeft = room.widenSeam(Axis3D.X, 1, 2, true, 10L, adapter);
+        assertTrue(pushLeft.success());
+        assertEquals(new IntVec3(-2, 0, 0), room.rootCluster().mapper().toProxy(left));
+        assertEquals(new IntVec3(1, 0, 0), room.rootCluster().mapper().toProxy(right));
+
+        // Clicking the right block near the seam (pushNegativeSide = false) pushes the right block to +X while keeping left stationary
+        CutawayRoom.SeamChangeResult pushRight = room.widenSeam(Axis3D.X, 1, 2, false, 11L, adapter);
+        assertTrue(pushRight.success());
+        assertEquals(new IntVec3(-2, 0, 0), room.rootCluster().mapper().toProxy(left));
+        assertEquals(new IntVec3(3, 0, 0), room.rootCluster().mapper().toProxy(right));
+
+        // Reducing from the left side pulls left back toward right while keeping right stationary
+        CutawayRoom.SeamChangeResult pullLeft = room.reduceSeam(Axis3D.X, 1, 2, true, 12L, adapter);
+        assertTrue(pullLeft.success());
+        assertEquals(new IntVec3(0, 0, 0), room.rootCluster().mapper().toProxy(left));
+        assertEquals(new IntVec3(3, 0, 0), room.rootCluster().mapper().toProxy(right));
+
+        // Reset restores both to original origin
+        room.resetAllSeams(13L, adapter);
+        assertEquals(new IntVec3(0, 0, 0), room.rootCluster().mapper().toProxy(left));
+        assertEquals(new IntVec3(1, 0, 0), room.rootCluster().mapper().toProxy(right));
+    }
 }
+

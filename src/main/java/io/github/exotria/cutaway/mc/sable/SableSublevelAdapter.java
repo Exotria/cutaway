@@ -417,7 +417,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
                 new Vector3d(center.getX() + 0.5, center.getY() + 0.5, center.getZ() + 0.5),
                 new Vector3d()
             );
-            return new SublevelPose(originWorld.x, originWorld.y, originWorld.z, yaw, pitch, roll);
+            return new SublevelPose(originWorld.x - 0.5, originWorld.y - 0.5, originWorld.z - 0.5, yaw, pitch, roll);
         }
         return new SublevelPose(pose.position().x, pose.position().y, pose.position().z, yaw, pitch, roll);
     }
@@ -441,7 +441,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
                 rot.y() - (center.getY() + 0.5),
                 rot.z() - (center.getZ() + 0.5)
             );
-            Vector3d worldPosForRot = new Vector3d(pose.x(), pose.y(), pose.z())
+            Vector3d worldPosForRot = new Vector3d(pose.x() + 0.5, pose.y() + 0.5, pose.z() + 0.5)
                 .add(q.transform(centerToRot, new Vector3d()));
             sub.logicalPose().position().set(worldPosForRot);
         } else {
@@ -504,8 +504,8 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
             serverSub.updateMergedMassData(1.0f);
         }
 
-        // Align rotationPoint with the anchor's centerOfMass and offset world position so local (0,0,0)
-        // renders cleanly at levelPose.
+        // Align rotationPoint with the anchor's centerOfMass and place local (0,0,0) center at
+        // (levelPose + 0.5) so proxy block boundaries sit flush on integer world block coordinates.
         Vector3dc com = serverSub.getMassTracker().getCenterOfMass();
         double rotX = com != null ? com.x() : anchorPos.getX() + 0.5;
         double rotY = com != null ? com.y() : anchorPos.getY() + 0.5;
@@ -517,7 +517,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
             rotY - (center.getY() + 0.5),
             rotZ - (center.getZ() + 0.5)
         );
-        Vector3d worldPosForCoM = new Vector3d(levelPose.x(), levelPose.y(), levelPose.z())
+        Vector3d worldPosForCoM = new Vector3d(levelPose.x() + 0.5, levelPose.y() + 0.5, levelPose.z() + 0.5)
             .add(orientation.transform(centerToCoM, new Vector3d()));
 
         serverSub.logicalPose().rotationPoint().set(rotX, rotY, rotZ);

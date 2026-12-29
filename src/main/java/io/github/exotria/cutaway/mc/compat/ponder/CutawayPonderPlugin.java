@@ -12,7 +12,6 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class CutawayPonderPlugin implements PonderPlugin {
 
-    private static final ResourceLocation CONSOLE_ID = ResourceLocation.fromNamespaceAndPath(CutawayMod.MOD_ID, "drafting_console");
     private static final ResourceLocation MULTITOOL_ID = ResourceLocation.fromNamespaceAndPath(CutawayMod.MOD_ID, "drafting_multitool");
     private static final ResourceLocation HONEY_GLUE_ID = ResourceLocation.fromNamespaceAndPath(CutawayMod.MOD_ID, "recursive_honey_glue");
 
@@ -23,7 +22,7 @@ public final class CutawayPonderPlugin implements PonderPlugin {
 
     @Override
     public void registerScenes(@NotNull PonderSceneRegistrationHelper<ResourceLocation> helper) {
-        helper.forComponents(CONSOLE_ID, MULTITOOL_ID)
+        helper.forComponents(MULTITOOL_ID)
             .addStoryBoard("cutaway_demo", CutawayPonderScenes::viewModes)
             .addStoryBoard("cutaway_demo", CutawayPonderScenes::seamsAndPlacement)
             .addStoryBoard("cutaway_demo", CutawayPonderScenes::transforms)
