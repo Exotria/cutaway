@@ -34,6 +34,7 @@ public final class CutawayClient {
         modEventBus.addListener(CutawayClient::onClientSetup);
         modEventBus.addListener(CutawayClient::onRegisterGeometryLoaders);
         modEventBus.addListener(CutawayClient::onRegisterBlockColors);
+        modEventBus.addListener(CutawayClient::onRegisterRenderers);
 
         IEventBus gameBus = NeoForge.EVENT_BUS;
         gameBus.addListener(CutawayClient::onRenderBlockScreenEffect);
@@ -54,6 +55,10 @@ public final class CutawayClient {
 
     private static void onRegisterGeometryLoaders(ModelEvent.RegisterGeometryLoaders event) {
         event.register(ProxyModelLoader.ID, new ProxyModelLoader());
+    }
+
+    private static void onRegisterRenderers(net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(CutawayRegistries.PROXY_BLOCK_ENTITY.get(), ProxyBlockEntityRenderer::new);
     }
 
     private static void onRegisterBlockColors(RegisterColorHandlersEvent.Block event) {

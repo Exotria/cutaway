@@ -57,7 +57,15 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         RUN_AUTO_GLUE,
         // Milestone 5 additions: Schematic Ghost Overlay loader
         LOAD_LATEST_OVERLAY,
-        CLEAR_OVERLAY
+        CLEAR_OVERLAY,
+        // Proxy positioning controls
+        SHIFT_PROXY_POS_X,
+        SHIFT_PROXY_NEG_X,
+        SHIFT_PROXY_POS_Y,
+        SHIFT_PROXY_NEG_Y,
+        SHIFT_PROXY_POS_Z,
+        SHIFT_PROXY_NEG_Z,
+        RELOCATE_PROXY_AUTO
     }
 
     public static final Type<RoomActionPayload> TYPE =

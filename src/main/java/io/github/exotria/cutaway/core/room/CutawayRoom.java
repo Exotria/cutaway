@@ -121,31 +121,26 @@ public final class CutawayRoom {
             );
         }
 
-        // Compute level (0 pitch/roll, snapped cardinal yaw) spawn pose adjacent to the real target
+        // Compute level (0 pitch/roll, snapped cardinal yaw) spawn pose in the nearest wide-open space
         SublevelPose realPose = adapter.getPose(rootTargetId);
         CoordinateMapper initialMapper = CoordinateMapper.of(IntVec3.ZERO, initialMode);
         IntBounds expanded = initialMapper.computeExpandedBounds(rootBounds);
-        int lateralGap = Math.max(5, rootBounds.sizeX() + 4);
-        SublevelPose proposedPose = realPose.leveledCardinal(
-            Math.floor(realPose.x()) + lateralGap,
-            Math.floor(realPose.y()),
-            Math.floor(realPose.z())
+        IntVec3 realOrigin = new IntVec3(
+            (int) Math.floor(realPose.x()),
+            (int) Math.floor(realPose.y()),
+            (int) Math.floor(realPose.z())
         );
-
-        IntBounds worldProposed = expanded.translate(new IntVec3(
-            (int) Math.floor(proposedPose.x()),
-            (int) Math.floor(proposedPose.y()),
-            (int) Math.floor(proposedPose.z())
-        ));
-        TerrainClearanceSolver.ClearanceResult clearance = TerrainClearanceSolver.solve(
-            worldProposed,
-            bounds -> adapter.isWorldBoundsObstructed(bounds, rootTargetId),
-            maxNudgeDistance
+        TerrainClearanceSolver.ClearanceResult clearance = TerrainClearanceSolver.findOpenSpace(
+            realOrigin,
+            expanded,
+            rootBounds,
+            bounds -> adapter.isWorldBoundsObstructed(bounds, null),
+            Math.max(24, maxNudgeDistance * 4)
         );
-        SublevelPose finalPose = proposedPose.translate(
-            clearance.nudgeOffset().x(),
-            clearance.nudgeOffset().y(),
-            clearance.nudgeOffset().z()
+        SublevelPose finalPose = realPose.leveledCardinal(
+            realOrigin.x() + clearance.nudgeOffset().x(),
+            realOrigin.y() + clearance.nudgeOffset().y(),
+            realOrigin.z() + clearance.nudgeOffset().z()
         );
 
         UUID proxyHostId = adapter.createProxyHostSublevel(finalPose, "cutaway_proxy_" + rootTargetId.toString().substring(0, 8));

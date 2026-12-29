@@ -99,6 +99,9 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
         if (isFilteredOutForLocalPlayer(cached, data.get(ProxyBlockEntity.TARGET_POS_PROP))) {
             return ChunkRenderTypeSet.none();
         }
+        if (cached.getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED) {
+            return ChunkRenderTypeSet.none();
+        }
         ModelData wrapped = data.get(ProxyBlockEntity.WRAPPED_MODEL_DATA_PROP);
         if (wrapped == null) {
             wrapped = ModelData.EMPTY;
@@ -115,7 +118,7 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
         }
     }
 
-    private static boolean isFilteredOutForLocalPlayer(BlockState cached, @Nullable BlockPos targetPos) {
+    static boolean isFilteredOutForLocalPlayer(BlockState cached, @Nullable BlockPos targetPos) {
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
         if (!snap.hasRoom()) {
             return false;

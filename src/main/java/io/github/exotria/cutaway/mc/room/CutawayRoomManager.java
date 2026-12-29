@@ -335,7 +335,7 @@ public final class CutawayRoomManager {
         return InteractionResult.SUCCESS;
     }
 
-    public InteractionResult handleSelectClick(ServerPlayer player, ProxyBlockEntity proxyBe, boolean append) {
+    public InteractionResult handleSelectClick(ServerPlayer player, ProxyBlockEntity proxyBe, boolean boxCornerMode) {
         UUID targetSubId = proxyBe.getTargetSublevelId();
         if (targetSubId == null) return InteractionResult.PASS;
         CutawayRoom room = roomsByTargetSublevel.get(targetSubId);
@@ -343,24 +343,39 @@ public final class CutawayRoomManager {
 
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
         IntVec3 realCoord = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
-        if (!append) {
-            pState.activeSelection().clear();
-        }
-        if (pState.activeSelection().contains(realCoord)) {
-            pState.activeSelection().remove(realCoord);
+        String msg;
+
+        if (boxCornerMode) {
+            IntVec3 cornerA = pState.boxCornerA();
+            if (cornerA == null) {
+                pState.setBoxCornerA(realCoord);
+                pState.activeSelection().add(realCoord);
+                msg = "Box Corner 1 set (" + realCoord.x() + "," + realCoord.y() + "," + realCoord.z()
+                    + ") \u2014 Shift+Right-Click Corner 2.";
+            } else {
+                Set<IntVec3> box = SelectionTools.selectBox(targetSubId, cornerA, realCoord, adapter);
+                pState.activeSelection().addAll(box);
+                pState.setBoxCornerA(null);
+                msg = "Box selected " + box.size() + " block(s) (total: " + pState.activeSelection().size() + ").";
+            }
         } else {
-            pState.activeSelection().add(realCoord);
+            // Normal click toggles individual blocks additively so players can build custom selections block-by-block
+            if (pState.activeSelection().contains(realCoord)) {
+                pState.activeSelection().remove(realCoord);
+                msg = "Removed block (" + pState.activeSelection().size() + " selected).";
+            } else {
+                pState.activeSelection().add(realCoord);
+                msg = "Added block (" + pState.activeSelection().size() + " selected).";
+            }
         }
+
         CutawayNetworking.sendToPlayer(player, new PingTwinPayload(
             adapter.plotPosToWorldBlockPos(targetSubId, proxyBe.getTargetLocalPos()),
             adapter.plotPosToWorldBlockPos(room.proxyHostSublevelId(), proxyBe.getBlockPos()),
             pState.selectionColor()
         ));
         sendSnapshotToPlayer(player, false);
-        player.displayClientMessage(
-            Component.literal("Selected " + pState.activeSelection().size() + " block(s)."),
-            true
-        );
+        player.displayClientMessage(Component.literal(msg), true);
         return InteractionResult.SUCCESS;
     }
 
@@ -431,9 +446,18 @@ public final class CutawayRoomManager {
             case RESET_SEAMS -> applySeamResult(room, player, room.resetAllSeams(now, adapter));
             case CLEAR_SELECTION -> {
                 pState.activeSelection().clear();
+                pState.setBoxCornerA(null);
                 sendSnapshotToPlayer(player, false);
+                player.displayClientMessage(Component.literal("Cleared selection."), true);
                 return;
             }
+            case SHIFT_PROXY_POS_X -> { shiftProxyRoom(player, 4, 0, 0); return; }
+            case SHIFT_PROXY_NEG_X -> { shiftProxyRoom(player, -4, 0, 0); return; }
+            case SHIFT_PROXY_POS_Y -> { shiftProxyRoom(player, 0, 4, 0); return; }
+            case SHIFT_PROXY_NEG_Y -> { shiftProxyRoom(player, 0, -4, 0); return; }
+            case SHIFT_PROXY_POS_Z -> { shiftProxyRoom(player, 0, 0, 4); return; }
+            case SHIFT_PROXY_NEG_Z -> { shiftProxyRoom(player, 0, 0, -4); return; }
+            case RELOCATE_PROXY_AUTO -> { autoRelocateProxyRoom(player); return; }
             case TOGGLE_DRAFTING_FLOOR -> pState.setDraftingFloorY(pState.draftingFloorY() == null ? defaultFloorY : null);
             case FLOOR_UP -> pState.stepDraftingFloor(1, defaultFloorY);
             case FLOOR_DOWN -> pState.stepDraftingFloor(-1, defaultFloorY);
@@ -865,7 +889,47 @@ public final class CutawayRoomManager {
             ));
         }
 
-        IntBounds proxyWorldBounds = adapter.toWorldBounds(proxyHostId, root.expandedProxyBounds());
+        List<BlockPos> seamPlaneMins = new ArrayList<>();
+        List<BlockPos> seamPlaneMaxs = new ArrayList<>();
+        IntBounds expBounds = root.expandedProxyBounds();
+        for (Axis3D axis : Axis3D.values()) {
+            for (io.github.exotria.cutaway.core.math.Seam seam : mapper.seams(axis)) {
+                int cut = seam.cutIndex();
+                int gap = seam.gapSize();
+                if (gap <= 0) continue;
+                int beforeProxy = mapper.toProxy(new IntVec3(
+                    axis == Axis3D.X ? cut - 1 : 0,
+                    axis == Axis3D.Y ? cut - 1 : 0,
+                    axis == Axis3D.Z ? cut - 1 : 0
+                )).get(axis);
+                int atCutProxy = mapper.toProxy(new IntVec3(
+                    axis == Axis3D.X ? cut : 0,
+                    axis == Axis3D.Y ? cut : 0,
+                    axis == Axis3D.Z ? cut : 0
+                )).get(axis);
+                int gapStart = beforeProxy + 1;
+                int gapEnd = atCutProxy - 1;
+                if (gapStart > gapEnd) {
+                    gapStart = beforeProxy;
+                    gapEnd = atCutProxy;
+                }
+                IntVec3 slabMin = new IntVec3(
+                    axis == Axis3D.X ? gapStart : expBounds.min().x(),
+                    axis == Axis3D.Y ? gapStart : expBounds.min().y(),
+                    axis == Axis3D.Z ? gapStart : expBounds.min().z()
+                );
+                IntVec3 slabMax = new IntVec3(
+                    axis == Axis3D.X ? gapEnd : expBounds.max().x(),
+                    axis == Axis3D.Y ? gapEnd : expBounds.max().y(),
+                    axis == Axis3D.Z ? gapEnd : expBounds.max().z()
+                );
+                IntBounds worldSlab = adapter.toWorldBounds(proxyHostId, new IntBounds(slabMin, slabMax));
+                seamPlaneMins.add(SableSublevelAdapter.toBlockPos(worldSlab.min()));
+                seamPlaneMaxs.add(SableSublevelAdapter.toBlockPos(worldSlab.max()));
+            }
+        }
+
+        IntBounds proxyWorldBounds = adapter.toWorldBounds(proxyHostId, expBounds);
         return new RoomSnapshotPayload(
             openScreen,
             true,
@@ -891,6 +955,7 @@ public final class CutawayRoomManager {
             orphanReal, orphanProxy,
             glueProxyMins, glueProxyMaxs,
             connStarts, connEnds,
+            seamPlaneMins, seamPlaneMaxs,
             comRealWorld.x, comRealWorld.y, comRealWorld.z,
             comProxyWorld.x, comProxyWorld.y, comProxyWorld.z,
             telemetry.totalMass(), telemetry.estimatedLift(),
@@ -902,6 +967,64 @@ public final class CutawayRoomManager {
     @Nullable
     private CutawayRoom primaryRoom() {
         return roomsById.isEmpty() ? null : roomsById.values().iterator().next();
+    }
+
+    public boolean shiftProxyRoom(ServerPlayer player, int dx, int dy, int dz) {
+        CutawayRoom room = primaryRoom();
+        if (room == null) {
+            player.displayClientMessage(Component.translatable("cutaway.message.no_active_room"), true);
+            return false;
+        }
+        room.touchActivity(level.getGameTime());
+        io.github.exotria.cutaway.core.adapter.SublevelPose current = adapter.getPose(room.proxyHostSublevelId());
+        io.github.exotria.cutaway.core.adapter.SublevelPose next = current.translate(dx, dy, dz);
+        IntBounds candidateBounds = room.rootCluster().expandedProxyBounds().translate(new IntVec3(
+            (int) Math.floor(next.x()),
+            (int) Math.floor(next.y()),
+            (int) Math.floor(next.z())
+        ));
+        boolean obstructed = adapter.isWorldBoundsObstructed(candidateBounds, room.proxyHostSublevelId());
+        adapter.setPose(room.proxyHostSublevelId(), next);
+        broadcastSnapshot(room);
+        String msg = "Moved proxy (" + (dx >= 0 ? "+" : "") + dx + ", " + (dy >= 0 ? "+" : "") + dy + ", "
+            + (dz >= 0 ? "+" : "") + dz + ")" + (obstructed ? " [Warning: overlaps terrain/sublevel]" : "");
+        player.displayClientMessage(Component.literal(msg), true);
+        return true;
+    }
+
+    public boolean autoRelocateProxyRoom(ServerPlayer player) {
+        CutawayRoom room = primaryRoom();
+        if (room == null) {
+            player.displayClientMessage(Component.translatable("cutaway.message.no_active_room"), true);
+            return false;
+        }
+        room.touchActivity(level.getGameTime());
+        io.github.exotria.cutaway.core.adapter.SublevelPose realPose = adapter.getPose(room.rootTargetId());
+        IntVec3 realOrigin = new IntVec3(
+            (int) Math.floor(realPose.x()),
+            (int) Math.floor(realPose.y()),
+            (int) Math.floor(realPose.z())
+        );
+        io.github.exotria.cutaway.core.math.TerrainClearanceSolver.ClearanceResult res =
+            io.github.exotria.cutaway.core.math.TerrainClearanceSolver.findOpenSpace(
+                realOrigin,
+                room.rootCluster().expandedProxyBounds(),
+                room.rootCluster().realBounds(),
+                bounds -> adapter.isWorldBoundsObstructed(bounds, room.proxyHostSublevelId()),
+                32
+            );
+        io.github.exotria.cutaway.core.adapter.SublevelPose next = realPose.leveledCardinal(
+            realOrigin.x() + res.nudgeOffset().x(),
+            realOrigin.y() + res.nudgeOffset().y(),
+            realOrigin.z() + res.nudgeOffset().z()
+        );
+        adapter.setPose(room.proxyHostSublevelId(), next);
+        broadcastSnapshot(room);
+        String msg = res.isAllowed()
+            ? "Relocated proxy to clear open space (" + res.nudgeOffset().x() + ", " + res.nudgeOffset().y() + ", " + res.nudgeOffset().z() + ")."
+            : "No fully clear space nearby; moved to best available spot.";
+        player.displayClientMessage(Component.literal(msg), true);
+        return true;
     }
 
     public int switchViewMode(ServerPlayer player, ViewMode mode) {

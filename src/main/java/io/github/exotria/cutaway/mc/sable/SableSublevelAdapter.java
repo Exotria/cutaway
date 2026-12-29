@@ -707,6 +707,23 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
 
     @Override
     public boolean isWorldBoundsObstructed(IntBounds worldBounds, UUID ignoreSublevelId) {
+        // 1. Check overlap with any active Sable sub-level (except ignoreSublevelId)
+        ServerSubLevelContainer c = container();
+        if (c != null) {
+            for (ServerSubLevel sub : c.getAllSubLevels()) {
+                if (sub.isRemoved()) continue;
+                if (ignoreSublevelId != null && ignoreSublevelId.equals(sub.getUniqueId())) continue;
+                dev.ryanhcode.sable.companion.math.BoundingBox3dc bb = sub.boundingBox();
+                if (bb == null) continue;
+                if (worldBounds.max().x() + 1 > bb.minX() && worldBounds.min().x() < bb.maxX()
+                    && worldBounds.max().y() + 1 > bb.minY() && worldBounds.min().y() < bb.maxY()
+                    && worldBounds.max().z() + 1 > bb.minZ() && worldBounds.min().z() < bb.maxZ()) {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Check solid world terrain blocks (skipping empty chunk sections for fast open-space sweeps)
         int minY = Math.max(level.getMinBuildHeight(), worldBounds.min().y());
         int maxY = Math.min(level.getMaxBuildHeight() - 1, worldBounds.max().y());
         if (minY > maxY) {
@@ -716,22 +733,33 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         int maxCx = worldBounds.max().x() >> 4;
         int minCz = worldBounds.min().z() >> 4;
         int maxCz = worldBounds.max().z() >> 4;
+        int minBuildY = level.getMinBuildHeight();
 
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (int cx = minCx; cx <= maxCx; cx++) {
             for (int cz = minCz; cz <= maxCz; cz++) {
                 if (!level.hasChunk(cx, cz)) continue;
-                int x0 = Math.max(worldBounds.min().x(), cx << 4);
-                int x1 = Math.min(worldBounds.max().x(), (cx << 4) + 15);
-                int z0 = Math.max(worldBounds.min().z(), cz << 4);
-                int z1 = Math.min(worldBounds.max().z(), (cz << 4) + 15);
-                for (int x = x0; x <= x1; x++) {
-                    for (int y = minY; y <= maxY; y++) {
+                LevelChunk chunk = level.getChunk(cx, cz);
+                LevelChunkSection[] sections = chunk.getSections();
+                int x0 = Math.max(worldBounds.min().x(), cx << 4) & 15;
+                int x1 = Math.min(worldBounds.max().x(), (cx << 4) + 15) & 15;
+                int z0 = Math.max(worldBounds.min().z(), cz << 4) & 15;
+                int z1 = Math.min(worldBounds.max().z(), (cz << 4) + 15) & 15;
+
+                int minSec = Math.max(0, (minY - minBuildY) >> 4);
+                int maxSec = Math.min(sections.length - 1, (maxY - minBuildY) >> 4);
+                for (int s = minSec; s <= maxSec; s++) {
+                    LevelChunkSection section = sections[s];
+                    if (section == null || section.hasOnlyAir()) continue;
+                    int secBaseY = minBuildY + (s << 4);
+                    int y0 = Math.max(minY, secBaseY) - secBaseY;
+                    int y1 = Math.min(maxY, secBaseY + 15) - secBaseY;
+                    for (int y = y0; y <= y1; y++) {
                         for (int z = z0; z <= z1; z++) {
-                            cursor.set(x, y, z);
-                            BlockState state = level.getBlockState(cursor);
-                            if (!state.isAir() && !state.canBeReplaced()) {
-                                return true;
+                            for (int x = x0; x <= x1; x++) {
+                                BlockState state = section.getBlockState(x, y, z);
+                                if (!state.isAir() && !state.canBeReplaced()) {
+                                    return true;
+                                }
                             }
                         }
                     }

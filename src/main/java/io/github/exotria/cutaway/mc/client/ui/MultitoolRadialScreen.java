@@ -16,10 +16,10 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class MultitoolRadialScreen extends Screen {
 
-    private static final int DEFAULT_RADIUS_X = 122;
-    private static final int DEFAULT_RADIUS_Y = 82;
-    private static final int SLICE_HEIGHT = 22;
-    private static final int HUB_HEIGHT = 20;
+    private static final int DEFAULT_RADIUS_X = 80;
+    private static final int DEFAULT_RADIUS_Y = 50;
+    private static final int SLICE_HEIGHT = 18;
+    private static final int HUB_HEIGHT = 18;
     private MultitoolMode hoveredMode;
 
     public MultitoolRadialScreen(MultitoolMode currentMode) {
@@ -47,20 +47,20 @@ public final class MultitoolRadialScreen extends Screen {
         MultitoolMode[] modes = MultitoolMode.values();
         hoveredMode = pickHoveredMode(cx, cy, radiusX, radiusY, mouseX, mouseY, modes);
 
-        // Center hub badge sized dynamically to hovered mode label
-        Component hubLabel = hoveredMode.displayName();
-        int hubTextW = this.font.width(hubLabel);
-        int hubW = Math.max(108, hubTextW + 18);
+        // Compact center hub badge
+        String hubShort = shortLabel(hoveredMode);
+        int hubTextW = this.font.width(hubShort);
+        int hubW = Math.max(62, hubTextW + 14);
         int hubLeft = cx - hubW / 2;
         int hubTop = cy - HUB_HEIGHT / 2;
         g.fill(hubLeft, hubTop, hubLeft + hubW, hubTop + HUB_HEIGHT, 0xDD1A3552);
         g.renderOutline(hubLeft, hubTop, hubW, HUB_HEIGHT, 0xFFC59B43);
-        g.drawString(this.font, hubLabel, cx - hubTextW / 2, cy - 4, 0xFFFFE5A8, true);
+        g.drawString(this.font, hubShort, cx - hubTextW / 2, cy - 4, 0xFFFFE5A8, true);
 
         for (int i = 0; i < modes.length; i++) {
-            Component label = modes[i].displayName();
+            String label = shortLabel(modes[i]);
             int textW = this.font.width(label);
-            int boxW = Math.max(96, textW + 16);
+            int boxW = Math.max(66, textW + 12);
             int[] pos = sliceCenter(cx, cy, radiusX, radiusY, i, modes.length, boxW);
             int sx = pos[0];
             int sy = pos[1];
@@ -78,8 +78,9 @@ public final class MultitoolRadialScreen extends Screen {
             g.drawString(this.font, label, sx - textW / 2, sy - 4, textColor, !active);
         }
 
-        int hintY = Math.min(this.height - 14, cy + radiusY + 24);
-        g.drawCenteredString(this.font, "Click a slice to select (Esc to cancel)", cx, hintY, 0xFFCBD9E8);
+        int descY = Math.min(this.height - 24, cy + radiusY + 18);
+        g.drawCenteredString(this.font, hoveredMode.displayName(), cx, descY, 0xFFFFE5A8);
+        g.drawCenteredString(this.font, "Click to select (Esc to cancel)", cx, descY + 11, 0xFFCBD9E8);
     }
 
     @Override
@@ -99,12 +100,22 @@ public final class MultitoolRadialScreen extends Screen {
         return true;
     }
 
+    private static String shortLabel(MultitoolMode mode) {
+        return switch (mode) {
+            case OPEN_CONSOLE -> "Console";
+            case PROJECT -> "Project";
+            case SEAM_SEPARATOR -> "Seam Cut";
+            case SELECT -> "Select";
+            case TRANSFORM -> "Transform";
+        };
+    }
+
     private int computeRadiusX() {
-        return Math.max(88, Math.min(DEFAULT_RADIUS_X, this.width / 2 - 96));
+        return Math.max(66, Math.min(DEFAULT_RADIUS_X, this.width / 2 - 54));
     }
 
     private int computeRadiusY() {
-        return Math.max(66, Math.min(DEFAULT_RADIUS_Y, this.height / 2 - 36));
+        return Math.max(44, Math.min(DEFAULT_RADIUS_Y, this.height / 2 - 34));
     }
 
     private int[] sliceCenter(int cx, int cy, int radiusX, int radiusY, int index, int count, int boxW) {
@@ -113,14 +124,14 @@ public final class MultitoolRadialScreen extends Screen {
         int sy = cy + (int) Math.round(Math.sin(angle) * radiusY);
         int halfW = boxW / 2;
         sx = Math.max(halfW + 6, Math.min(this.width - halfW - 6, sx));
-        sy = Math.max(SLICE_HEIGHT / 2 + 6, Math.min(this.height - SLICE_HEIGHT / 2 - 20, sy));
+        sy = Math.max(SLICE_HEIGHT / 2 + 6, Math.min(this.height - SLICE_HEIGHT / 2 - 28, sy));
         return new int[] { sx, sy };
     }
 
     private MultitoolMode pickHoveredMode(int cx, int cy, int radiusX, int radiusY, int mx, int my, MultitoolMode[] modes) {
         // Direct pill hit-test first so hovering any slice box selects that exact mode
         for (int i = 0; i < modes.length; i++) {
-            int boxW = Math.max(96, this.font.width(modes[i].displayName()) + 16);
+            int boxW = Math.max(66, this.font.width(shortLabel(modes[i])) + 12);
             int[] pos = sliceCenter(cx, cy, radiusX, radiusY, i, modes.length, boxW);
             int left = pos[0] - boxW / 2;
             int top = pos[1] - SLICE_HEIGHT / 2;
@@ -131,7 +142,7 @@ public final class MultitoolRadialScreen extends Screen {
 
         double dx = mx - cx;
         double dy = my - cy;
-        if (dx * dx + dy * dy < 16 * 16) {
+        if (dx * dx + dy * dy < 14 * 14) {
             return hoveredMode;
         }
         double nx = dx / Math.max(1.0, radiusX);
