@@ -4,6 +4,7 @@ import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import io.github.exotria.cutaway.core.math.Axis3D;
 import io.github.exotria.cutaway.core.math.CoordinateMapper;
 import io.github.exotria.cutaway.core.math.Direction3D;
+import io.github.exotria.cutaway.core.math.DraftingFloorMath;
 import io.github.exotria.cutaway.core.math.IntBounds;
 import io.github.exotria.cutaway.core.math.IntVec3;
 import io.github.exotria.cutaway.core.math.ViewMode;
@@ -16,6 +17,7 @@ import io.github.exotria.cutaway.core.room.ViewPreset;
 import io.github.exotria.cutaway.core.timeline.SublevelCoord;
 import io.github.exotria.cutaway.core.timeline.TimelineActionResult;
 import io.github.exotria.cutaway.core.timeline.TimelineEntry;
+import io.github.exotria.cutaway.core.transform.SelectionTools;
 import io.github.exotria.cutaway.core.transform.TransformOp;
 import io.github.exotria.cutaway.core.transform.TransformResult;
 import io.github.exotria.cutaway.mc.CutawayConfig;
@@ -23,6 +25,7 @@ import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.SilentRemovalGuard;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.network.CutawayNetworking;
+import io.github.exotria.cutaway.mc.network.PingTwinPayload;
 import io.github.exotria.cutaway.mc.network.RoomActionPayload;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import io.github.exotria.cutaway.mc.network.SeamPulsePayload;
@@ -50,13 +53,15 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-{@link ServerLevel} manager coordinating active {@link CutawayRoom}s, Mixin fast-path guards,
- * forwarded GUI targets, Real -> Proxy syncing, Control Panel actions, and crash-safe recovery.
+ * virtual Drafting Floor collision & anti-flight queries, Blueprint export, Control Panel actions,
+ * and crash-safe recovery.
  */
 public final class CutawayRoomManager {
 
     private static final Map<ServerLevel, CutawayRoomManager> MANAGERS = new ConcurrentHashMap<>();
 
     public record ForwardedTarget(BlockPos proxyPos, BlockPos realPos, long tick) {}
+    public record VirtualFloorSpec(Integer floorY, IntBounds proxyWorldBounds) {}
 
     private final ServerLevel level;
     private final SableSublevelAdapter adapter;
@@ -89,6 +94,40 @@ public final class CutawayRoomManager {
         if (mgr != null) {
             mgr.activeForwardedTargets.clear();
         }
+    }
+
+    /**
+     * Resolves a player's personal virtual {@code Drafting Floor} spec (server-side) for
+     * {@code VirtualFloorCollisionMixin}.
+     */
+    @Nullable
+    public static VirtualFloorSpec getVirtualFloorForPlayer(ServerPlayer player) {
+        ServerLevel sl = player.serverLevel();
+        CutawayRoomManager mgr = MANAGERS.get(sl);
+        if (mgr == null || mgr.roomsById.isEmpty()) {
+            return null;
+        }
+        for (CutawayRoom room : mgr.roomsById.values()) {
+            for (PlayerRoomState pState : room.players()) {
+                if (pState.playerUuid().equals(player.getUUID()) && pState.draftingFloorY() != null) {
+                    return new VirtualFloorSpec(pState.draftingFloorY(), room.rootCluster().expandedProxyBounds());
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns true when a Survival player is standing on their personal virtual Drafting Floor,
+     * used by {@code ServerGamePacketListenerAntiFlightMixin} to prevent fly-kick rubber-banding.
+     */
+    public static boolean isPlayerOnVirtualFloor(ServerPlayer player) {
+        VirtualFloorSpec spec = getVirtualFloorForPlayer(player);
+        if (spec == null) return false;
+        return DraftingFloorMath.isStandingOnVirtualFloor(
+            spec.proxyWorldBounds(), spec.floorY(),
+            player.getX(), player.getY(), player.getZ()
+        );
     }
 
     public Collection<CutawayRoom> activeRooms() {
@@ -239,6 +278,10 @@ public final class CutawayRoomManager {
         } else {
             pState.activeSelection().add(realCoord);
         }
+        // Also pulse a Ping Twin tracer beam on select so builder immediately sees the counterpart!
+        CutawayNetworking.sendToPlayer(player, new PingTwinPayload(
+            proxyBe.getTargetLocalPos(), proxyBe.getBlockPos(), pState.selectionColor()
+        ));
         sendSnapshotToPlayer(player, false);
         player.displayClientMessage(
             Component.literal("Selected " + pState.activeSelection().size() + " block(s)."),
@@ -288,7 +331,7 @@ public final class CutawayRoomManager {
     }
 
     /**
-     * Handles all actions dispatched from the Create-styled 2D Control Panel screen.
+     * Handles all actions dispatched from the Create-styled 2D Control Panel screen (M2 + M3).
      */
     public void handleControlPanelAction(ServerPlayer player, RoomActionPayload payload) {
         CutawayRoom room = primaryRoom();
@@ -306,6 +349,7 @@ public final class CutawayRoomManager {
         long ts = System.currentTimeMillis();
         PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), now);
         boolean allowTeammateRevert = CutawayConfig.SERVER.allowTeammateRevert.get();
+        int defaultFloorY = room.rootCluster().expandedProxyBounds().min().y();
 
         switch (payload.action()) {
             case SET_VIEW_MODE_COMPACT -> applySeamResult(room, player, room.switchViewMode(ViewMode.COMPACT_SEAMS, now, adapter));
@@ -315,6 +359,62 @@ public final class CutawayRoomManager {
             case CLEAR_SELECTION -> {
                 pState.activeSelection().clear();
                 sendSnapshotToPlayer(player, false);
+                return;
+            }
+            case TOGGLE_DRAFTING_FLOOR -> pState.setDraftingFloorY(pState.draftingFloorY() == null ? defaultFloorY : null);
+            case FLOOR_UP -> pState.stepDraftingFloor(1, defaultFloorY);
+            case FLOOR_DOWN -> pState.stepDraftingFloor(-1, defaultFloorY);
+            case TOGGLE_CEILING_CLIP -> pState.setCeilingClipOffset(pState.ceilingClipOffset() == null ? 4 : null);
+            case CEILING_UP -> pState.stepCeilingClip(1, 4);
+            case CEILING_DOWN -> pState.stepCeilingClip(-1, 4);
+            case CYCLE_VIEW_FILTER -> player.displayClientMessage(
+                Component.literal("View Filter: " + pState.cycleViewFilter().name()), true
+            );
+            case TOGGLE_DIM_UNSELECTED -> pState.setDimUnselected(!pState.dimUnselected());
+            case TOGGLE_HINGE_PIVOT -> pState.setUseHingePivot(!pState.useHingePivot());
+            case TOGGLE_SYMMETRY_PLANE -> {
+                if (pState.symmetryPlane() != null) {
+                    pState.setSymmetryPlane(null);
+                    player.displayClientMessage(Component.literal("Live Symmetry Plane: OFF"), true);
+                } else {
+                    IntVec3 center = room.rootCluster().realBounds().snappedCenterPivot();
+                    pState.setSymmetryPlane(new PlayerRoomState.SymmetryPlane(Axis3D.X, center.x()));
+                    player.displayClientMessage(Component.literal("Live Symmetry Plane: X=" + center.x()), true);
+                }
+            }
+            case SELECT_Y_SLICE -> {
+                int y = pState.activeSelection().bounds()
+                    .map(b -> b.min().y())
+                    .orElse(room.rootCluster().realBounds().min().y());
+                Set<IntVec3> plane = SelectionTools.selectPlane(room.rootTargetId(), Axis3D.Y, y, adapter);
+                pState.activeSelection().replaceWith(plane);
+                player.displayClientMessage(Component.literal("Selected Y-Slice (" + plane.size() + " blocks)."), true);
+            }
+            case SELECT_CONNECTED -> {
+                if (pState.activeSelection().isEmpty()) {
+                    player.displayClientMessage(Component.literal("Select a seed block first for Connected Select."), true);
+                } else {
+                    IntVec3 seed = pState.activeSelection().positions().iterator().next();
+                    Set<IntVec3> connected = SelectionTools.selectConnectedSameBlock(room.rootTargetId(), seed, 512, adapter);
+                    pState.activeSelection().replaceWith(connected);
+                    player.displayClientMessage(Component.literal("Selected " + connected.size() + " connected block(s)."), true);
+                }
+            }
+            case EXPORT_BLUEPRINT -> {
+                ServerSubLevel sub = adapter.getSubLevel(room.rootTargetId());
+                String name = (sub != null && sub.getName() != null) ? sub.getName() : "contraption";
+                BlueprintExporter.ExportResult res = BlueprintExporter.exportRealContraption(
+                    level, room.rootCluster().realBounds(), name, room.clusters().size() > 1
+                );
+                player.displayClientMessage(Component.literal(res.message()), false);
+            }
+            case PING_TWIN -> {
+                if (!pState.activeSelection().isEmpty()) {
+                    IntVec3 first = pState.activeSelection().positions().iterator().next();
+                    BlockPos realPos = SableSublevelAdapter.toBlockPos(first);
+                    BlockPos proxyPos = SableSublevelAdapter.toBlockPos(room.rootCluster().mapper().toProxy(first));
+                    CutawayNetworking.sendToPlayer(player, new PingTwinPayload(realPos, proxyPos, pState.selectionColor()));
+                }
             }
             case PERSONAL_UNDO -> {
                 TimelineActionResult res = room.timeline().undoPersonal(player.getUUID(), player.getGameProfile().getName(), adapter);
@@ -355,6 +455,8 @@ public final class CutawayRoomManager {
             );
             case ROTATE_SELECTION_Y_CW -> applySelectionRotate(room, player, pState, Axis3D.Y, 1, now, ts);
             case ROTATE_SELECTION_Y_CCW -> applySelectionRotate(room, player, pState, Axis3D.Y, -1, now, ts);
+            case ROTATE_SELECTION_X_CW -> applySelectionRotate(room, player, pState, Axis3D.X, 1, now, ts);
+            case ROTATE_SELECTION_Z_CW -> applySelectionRotate(room, player, pState, Axis3D.Z, 1, now, ts);
             case MIRROR_SELECTION_X -> applySelectionMirror(room, player, pState, Axis3D.X, now, ts);
             case MIRROR_SELECTION_Z -> applySelectionMirror(room, player, pState, Axis3D.Z, now, ts);
             default -> {}
@@ -385,7 +487,10 @@ public final class CutawayRoomManager {
             player.displayClientMessage(Component.literal("Select blocks first to rotate."), true);
             return;
         }
-        IntVec3 pivot = boundsOpt.get().snappedCenterPivot();
+        IntBounds bounds = boundsOpt.get();
+        IntVec3 pivot = pState.useHingePivot()
+            ? DraftingFloorMath.hingePivot(bounds, toDirection3D(player.getDirection()))
+            : bounds.snappedCenterPivot();
         TransformResult res = room.executeTransform(
             pState.activeSelection().sublevelId(),
             pState.activeSelection().positions(),
@@ -397,7 +502,10 @@ public final class CutawayRoomManager {
             ts,
             adapter
         );
-        player.displayClientMessage(Component.literal(res.message()), true);
+        String msg = res.nonTiltableWarnings().isEmpty()
+            ? res.message()
+            : res.message() + " (" + res.nonTiltableWarnings().size() + " upright warning(s))";
+        player.displayClientMessage(Component.literal(msg), true);
         if (res.success()) {
             pState.activeSelection().replaceWith(res.newSelectionCoords());
             if (res.timelineEntry() != null) {
@@ -513,6 +621,22 @@ public final class CutawayRoomManager {
 
         List<RoomSnapshotPayload.TimelineRow> rows = new ArrayList<>();
         for (TimelineEntry e : room.timeline().entriesNewestFirst()) {
+            TimelineEntry.VisualHint vh = e.visualHint();
+            BlockPos deltaOrPivot = "TRANSLATE".equals(vh.opType())
+                ? SableSublevelAdapter.toBlockPos(vh.translationDelta())
+                : (vh.pivot() != null ? SableSublevelAdapter.toBlockPos(mapper.toProxy(vh.pivot())) : BlockPos.ZERO);
+            int axisOrd = vh.rotationAxis() != null ? vh.rotationAxis().ordinal() : 1;
+
+            List<BlockPos> footprintProxy = new ArrayList<>();
+            int cap = 0;
+            for (SublevelCoord sc : e.footprint().keySet()) {
+                if (++cap > 256) break;
+                ProxyCluster c = room.clusters().get(sc.sublevelId());
+                if (c != null) {
+                    footprintProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(sc.pos())));
+                }
+            }
+
             rows.add(new RoomSnapshotPayload.TimelineRow(
                 e.entryId(),
                 e.kind().name(),
@@ -522,10 +646,16 @@ public final class CutawayRoomManager {
                 e.summary(),
                 e.lastRevertedByName() == null ? "" : e.lastRevertedByName(),
                 room.timeline().canRevert(e, adapter),
-                room.timeline().canRedo(e, adapter)
+                room.timeline().canRedo(e, adapter),
+                vh.opType(),
+                deltaOrPivot,
+                axisOrd,
+                vh.quarterTurns(),
+                footprintProxy
             ));
         }
 
+        IntBounds proxyBounds = root.expandedProxyBounds();
         return new RoomSnapshotPayload(
             openScreen,
             true,
@@ -536,6 +666,16 @@ public final class CutawayRoomManager {
             seamCount,
             overlayMask,
             pState.selectionColor(),
+            pState.draftingFloorY() != null,
+            pState.draftingFloorY() != null ? pState.draftingFloorY() : proxyBounds.min().y(),
+            pState.ceilingClipOffset() != null,
+            pState.ceilingClipOffset() != null ? pState.ceilingClipOffset() : 4,
+            pState.viewFilter().name(),
+            pState.dimUnselected(),
+            pState.useHingePivot(),
+            pState.symmetryPlane() != null,
+            SableSublevelAdapter.toBlockPos(proxyBounds.min()),
+            SableSublevelAdapter.toBlockPos(proxyBounds.max()),
             selReal, selProxy,
             invReal, invProxy,
             rows

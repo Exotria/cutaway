@@ -15,12 +15,16 @@ import org.jetbrains.annotations.NotNull;
 import java.util.List;
 
 /**
- * Non-pausing, Create-styled 2D Tabbed Control Panel Screen (Design Doc Section 4).
- * Opened via a Drafting Console block or the Drafting Multitool's radial wheel.
+ * Non-pausing, Create-styled 2D Tabbed Control Panel Screen (Design Doc Section 4 / Milestone 3).
+ * Features Drafting Floor, Y-Ceiling Clip, View Filters, X/Y/Z Rotation, Center/Hinge Pivot,
+ * Live Symmetry, Scrollable Edit Timeline with Hover-to-Highlight + Arrows, and Blueprint Export.
  */
 public final class CutawayControlPanelScreen extends Screen {
 
+    private static final int TIMELINE_VISIBLE_ROWS = 4;
+
     private int activeTab = 0;
+    private int timelineScrollOffset = 0;
     private int panelLeft;
     private int panelTop;
     private float animTicks = 0f;
@@ -32,6 +36,12 @@ public final class CutawayControlPanelScreen extends Screen {
     @Override
     public boolean isPauseScreen() {
         return false;
+    }
+
+    @Override
+    public void onClose() {
+        ClientOverlayState.setHoveredTimelineRow(null);
+        super.onClose();
     }
 
     @Override
@@ -58,11 +68,9 @@ public final class CutawayControlPanelScreen extends Screen {
         // Persistent Footer: Personal Undo | Personal Redo | Close & Unfreeze Room
         int footerY = panelTop + ControlPanelRenderer.PANEL_HEIGHT - 25;
         addRenderableWidget(Button.builder(Component.literal("Personal Undo"), b -> send(Action.PERSONAL_UNDO))
-            .bounds(panelLeft + 10, footerY, 88, 18)
-            .build());
+            .bounds(panelLeft + 10, footerY, 88, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Personal Redo"), b -> send(Action.PERSONAL_REDO))
-            .bounds(panelLeft + 102, footerY, 88, 18)
-            .build());
+            .bounds(panelLeft + 102, footerY, 88, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Close & Unfreeze"), b -> {
             send(Action.COLLAPSE_ROOM);
             onClose();
@@ -81,17 +89,41 @@ public final class CutawayControlPanelScreen extends Screen {
     }
 
     private void buildViewTab(int bx, int by) {
-        addRenderableWidget(Button.builder(Component.literal("Compact + Seams"), b -> send(Action.SET_VIEW_MODE_COMPACT))
-            .bounds(bx, by, 92, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Global Stride 2"), b -> send(Action.SET_VIEW_MODE_STRIDE2))
-            .bounds(bx + 96, by, 92, 20).build());
+        RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
+        addRenderableWidget(Button.builder(Component.literal("Compact"), b -> send(Action.SET_VIEW_MODE_COMPACT))
+            .bounds(bx, by, 70, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Stride 2"), b -> send(Action.SET_VIEW_MODE_STRIDE2))
+            .bounds(bx + 74, by, 70, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Deck Slice"), b -> send(Action.SET_VIEW_MODE_DECK))
-            .bounds(bx + 192, by, 88, 20).build());
+            .bounds(bx + 148, by, 72, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Reset"), b -> send(Action.RESET_SEAMS))
+            .bounds(bx + 224, by, 56, 18).build());
 
-        addRenderableWidget(Button.builder(Component.literal("Reset All Seams"), b -> send(Action.RESET_SEAMS))
-            .bounds(bx, by + 28, 136, 20).build());
+        // Personal Virtual Drafting Floor controls
+        String floorLabel = snap.hasDraftingFloor() ? "Floor: Y=" + snap.draftingFloorY() : "Drafting Floor: OFF";
+        addRenderableWidget(Button.builder(Component.literal(floorLabel), b -> send(Action.TOGGLE_DRAFTING_FLOOR))
+            .bounds(bx, by + 24, 152, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> send(Action.FLOOR_UP))
+            .bounds(bx + 156, by + 24, 24, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> send(Action.FLOOR_DOWN))
+            .bounds(bx + 184, by + 24, 24, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Ping"), b -> send(Action.PING_TWIN))
+            .bounds(bx + 214, by + 24, 66, 18).build());
+
+        // Personal Y-Ceiling Clip controls
+        String clipLabel = snap.hasCeilingClip() ? "Ceiling Clip: +" + snap.ceilingClipOffset() : "Ceiling Clip: OFF";
+        addRenderableWidget(Button.builder(Component.literal(clipLabel), b -> send(Action.TOGGLE_CEILING_CLIP))
+            .bounds(bx, by + 48, 152, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> send(Action.CEILING_UP))
+            .bounds(bx + 156, by + 48, 24, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> send(Action.CEILING_DOWN))
+            .bounds(bx + 184, by + 48, 24, 18).build());
+
+        // View Filter + Clear Selection
+        addRenderableWidget(Button.builder(Component.literal("Filter: " + snap.viewFilterLabel()), b -> send(Action.CYCLE_VIEW_FILTER))
+            .bounds(bx, by + 74, 168, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Clear Selection"), b -> send(Action.CLEAR_SELECTION))
-            .bounds(bx + 144, by + 28, 136, 20).build());
+            .bounds(bx + 174, by + 74, 106, 18).build());
     }
 
     private void buildTickDiagTab(int bx, int by) {
@@ -103,33 +135,73 @@ public final class CutawayControlPanelScreen extends Screen {
             .bounds(bx + 184, by, 96, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("Support Warnings"), b -> send(Action.TOGGLE_OVERLAY_SUPPORT))
-            .bounds(bx, by + 32, 136, 20).build());
+            .bounds(bx, by + 30, 136, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Super Glue / Orphans"), b -> send(Action.TOGGLE_OVERLAY_GLUE))
-            .bounds(bx + 144, by + 32, 136, 20).build());
+            .bounds(bx + 144, by + 30, 136, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Belt / Chain Beams"), b -> send(Action.TOGGLE_OVERLAY_CONNECTORS))
-            .bounds(bx, by + 58, 136, 20).build());
+            .bounds(bx, by + 56, 136, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Center of Mass"), b -> send(Action.TOGGLE_OVERLAY_COM))
-            .bounds(bx + 144, by + 58, 136, 20).build());
+            .bounds(bx + 144, by + 56, 136, 20).build());
     }
 
     private void buildTransformTab(int bx, int by) {
-        addRenderableWidget(Button.builder(Component.literal("Rotate Y +90\u00B0"), b -> send(Action.ROTATE_SELECTION_Y_CW))
-            .bounds(bx, by, 136, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Rotate Y -90\u00B0"), b -> send(Action.ROTATE_SELECTION_Y_CCW))
-            .bounds(bx + 144, by, 136, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Mirror Across X"), b -> send(Action.MIRROR_SELECTION_X))
-            .bounds(bx, by + 28, 136, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Mirror Across Z"), b -> send(Action.MIRROR_SELECTION_Z))
-            .bounds(bx + 144, by + 28, 136, 20).build());
+        RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
+        addRenderableWidget(Button.builder(Component.literal("Rot Y +90\u00B0"), b -> send(Action.ROTATE_SELECTION_Y_CW))
+            .bounds(bx, by, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Rot Y -90\u00B0"), b -> send(Action.ROTATE_SELECTION_Y_CCW))
+            .bounds(bx + 72, by, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Pitch X +90\u00B0"), b -> send(Action.ROTATE_SELECTION_X_CW))
+            .bounds(bx + 144, by, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Roll Z +90\u00B0"), b -> send(Action.ROTATE_SELECTION_Z_CW))
+            .bounds(bx + 216, by, 64, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Mirror X"), b -> send(Action.MIRROR_SELECTION_X))
+            .bounds(bx, by + 24, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Mirror Z"), b -> send(Action.MIRROR_SELECTION_Z))
+            .bounds(bx + 72, by + 24, 68, 18).build());
+        String pivotLabel = snap.useHingePivot() ? "Pivot: Hinge" : "Pivot: Center";
+        addRenderableWidget(Button.builder(Component.literal(pivotLabel), b -> send(Action.TOGGLE_HINGE_PIVOT))
+            .bounds(bx + 144, by + 24, 136, 18).build());
+
+        String symLabel = snap.symmetryEnabled() ? "Symmetry: ON" : "Symmetry: OFF";
+        addRenderableWidget(Button.builder(Component.literal(symLabel), b -> send(Action.TOGGLE_SYMMETRY_PLANE))
+            .bounds(bx, by + 48, 136, 18).build());
+        String dimLabel = snap.dimUnselected() ? "Dim Unsel: ON" : "Dim Unsel: OFF";
+        addRenderableWidget(Button.builder(Component.literal(dimLabel), b -> send(Action.TOGGLE_DIM_UNSELECTED))
+            .bounds(bx + 144, by + 48, 136, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Select Y-Slice"), b -> send(Action.SELECT_Y_SLICE))
+            .bounds(bx, by + 74, 136, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Select Connected"), b -> send(Action.SELECT_CONNECTED))
+            .bounds(bx + 144, by + 74, 136, 18).build());
     }
 
     private void buildTimelineTab(int bx, int by) {
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
         List<RoomSnapshotPayload.TimelineRow> rows = snap.timelineRows();
-        int maxRows = Math.min(5, rows.size());
-        for (int i = 0; i < maxRows; i++) {
-            RoomSnapshotPayload.TimelineRow row = rows.get(i);
-            int ry = by + i * 24;
+        int maxScroll = Math.max(0, rows.size() - TIMELINE_VISIBLE_ROWS);
+        timelineScrollOffset = Math.min(timelineScrollOffset, maxScroll);
+
+        // Top controls: Scroll Up/Down + Export Blueprint (.nbt)
+        addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> {
+            if (timelineScrollOffset > 0) {
+                timelineScrollOffset--;
+                rebuildTabWidgets();
+            }
+        }).bounds(bx, by - 4, 22, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> {
+            if (timelineScrollOffset < maxScroll) {
+                timelineScrollOffset++;
+                rebuildTabWidgets();
+            }
+        }).bounds(bx + 26, by - 4, 22, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("Export Blueprint (.nbt)"), b -> send(Action.EXPORT_BLUEPRINT))
+            .bounds(bx + 136, by - 4, 144, 16).build());
+
+        int end = Math.min(rows.size(), timelineScrollOffset + TIMELINE_VISIBLE_ROWS);
+        for (int idx = timelineScrollOffset; idx < end; idx++) {
+            RoomSnapshotPayload.TimelineRow row = rows.get(idx);
+            int ry = by + 18 + (idx - timelineScrollOffset) * 24;
             if (row.canRevert()) {
                 long id = row.entryId();
                 addRenderableWidget(Button.builder(Component.literal("Revert"), b -> send(Action.REVERT_ENTRY, id))
@@ -143,8 +215,22 @@ public final class CutawayControlPanelScreen extends Screen {
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (activeTab == 3) {
+            List<RoomSnapshotPayload.TimelineRow> rows = ClientOverlayState.latestSnapshot().timelineRows();
+            int maxScroll = Math.max(0, rows.size() - TIMELINE_VISIBLE_ROWS);
+            int next = Math.max(0, Math.min(maxScroll, timelineScrollOffset + (scrollY > 0 ? -1 : 1)));
+            if (next != timelineScrollOffset) {
+                timelineScrollOffset = next;
+                rebuildTabWidgets();
+                return true;
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        // Handle clicks on the 4 brass folder tabs along the top edge
         int tabWidth = (ControlPanelRenderer.PANEL_WIDTH - 24) / 4;
         int ty = panelTop - ControlPanelRenderer.TAB_HEIGHT + 2;
         if (mouseY >= ty && mouseY <= panelTop + 2) {
@@ -153,6 +239,7 @@ public final class CutawayControlPanelScreen extends Screen {
                 if (mouseX >= tx && mouseX <= tx + tabWidth - 2) {
                     if (activeTab != i) {
                         activeTab = i;
+                        ClientOverlayState.setHoveredTimelineRow(null);
                         rebuildTabWidgets();
                     }
                     return true;
@@ -172,12 +259,12 @@ public final class CutawayControlPanelScreen extends Screen {
 
         int innerX = panelLeft + 16;
         int innerY = panelTop + 36;
+        RoomSnapshotPayload.TimelineRow newHovered = null;
+
         if (activeTab == 0) {
-            graphics.drawString(font, "View Stride & Seams (Open Seams: " + snapshot.openSeamsCount() + ")", innerX, innerY, 0xFFE8F4FF, false);
-            ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 106, 280, 62,
-                "Active Selection: " + snapshot.selectedRealCoords().size() + " block(s)");
-            graphics.drawString(font, "Support Warnings: " + snapshot.invalidRealCoords().size() + " block(s)", innerX + 6, panelTop + 124, 0xFF8C1D18, false);
-            graphics.drawString(font, "Tip: Use Multitool Radial Wheel to switch modes.", innerX + 6, panelTop + 142, 0xFF4A3820, false);
+            graphics.drawString(font, "View Modes, Personal Floor & Cutaways (Seams: " + snapshot.openSeamsCount() + ")", innerX, innerY, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,
+                "Selection: " + snapshot.selectedRealCoords().size() + " | Warnings: " + snapshot.invalidRealCoords().size());
         } else if (activeTab == 1) {
             graphics.drawString(font, "Locked-Physics Tick Control & Live Overlays", innerX, innerY, 0xFFE8F4FF, false);
             int mask = snapshot.overlayMask();
@@ -186,36 +273,44 @@ public final class CutawayControlPanelScreen extends Screen {
             ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 144, panelTop + 138, (mask & (1 << OverlayFlag.GLUE_ORPHANS.ordinal())) != 0);
             graphics.drawString(font, "Glue & Orphans", innerX + 158, panelTop + 139, 0xFFE8F4FF, false);
         } else if (activeTab == 2) {
-            graphics.drawString(font, "Atomic Selection Transforms (1-to-1 Survival Safe)", innerX, innerY, 0xFFE8F4FF, false);
-            ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 106, 280, 62,
-                "Selected: " + snapshot.selectedRealCoords().size() + " block(s)");
-            graphics.drawString(font, "Right-Click face in Transform mode: Push (-face)", innerX + 6, panelTop + 124, 0xFF3A2812, false);
-            graphics.drawString(font, "Shift+Right-Click face: Pull (+face)", innerX + 6, panelTop + 138, 0xFF3A2812, false);
+            graphics.drawString(font, "CAD Transforms, Pivot & Selection Tools (" + snapshot.selectedRealCoords().size() + " sel)", innerX, innerY, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,
+                "Transform Mode: Right-Click Push | Shift+Right-Click Pull");
         } else if (activeTab == 3) {
-            graphics.drawString(font, "Unified Edit Timeline (Symmetric Undo/Redo)", innerX, innerY, 0xFFE8F4FF, false);
             List<RoomSnapshotPayload.TimelineRow> rows = snapshot.timelineRows();
+            graphics.drawString(font, "Edit Timeline (" + rows.size() + ")", innerX + 54, innerY + 10, 0xFFE8F4FF, false);
             if (rows.isEmpty()) {
-                graphics.drawString(font, "No edits recorded in this session yet.", innerX, panelTop + 56, 0xFFB0C8E0, false);
+                graphics.drawString(font, "No edits recorded in this session yet.", innerX, panelTop + 72, 0xFFB0C8E0, false);
             } else {
-                int maxRows = Math.min(5, rows.size());
-                for (int i = 0; i < maxRows; i++) {
-                    RoomSnapshotPayload.TimelineRow r = rows.get(i);
-                    int ry = panelTop + 46 + i * 24;
+                int end = Math.min(rows.size(), timelineScrollOffset + TIMELINE_VISIBLE_ROWS);
+                for (int idx = timelineScrollOffset; idx < end; idx++) {
+                    RoomSnapshotPayload.TimelineRow r = rows.get(idx);
+                    int ry = panelTop + 64 + (idx - timelineScrollOffset) * 24;
+                    boolean hovered = mouseX >= innerX && mouseX <= innerX + 222 && mouseY >= ry && mouseY <= ry + 20;
+                    if (hovered) {
+                        newHovered = r;
+                    }
+                    if ("TICK_BARRIER".equals(r.kind())) {
+                        graphics.fill(innerX, ry + 8, innerX + 280, ry + 10, 0xAAFF9A2E);
+                        graphics.drawCenteredString(font, "\u2014 " + r.summary() + " \u2014", innerX + 140, ry + 5, 0xFFFFC978);
+                        continue;
+                    }
                     boolean reverted = "REVERTED".equals(r.state());
-                    int bg = reverted ? 0x55222C3A : 0x88243E5C;
+                    int bg = hovered ? 0xCC355C85 : (reverted ? 0x55222C3A : 0x88243E5C);
                     graphics.fill(innerX, ry, innerX + 222, ry + 20, bg);
                     graphics.fill(innerX, ry, innerX + 3, ry + 20, 0xFF000000 | r.actorColor());
                     String line = r.actorName() + ": " + r.summary();
                     if (line.length() > 34) line = line.substring(0, 33) + "\u2026";
-                    graphics.drawString(font, line, innerX + 6, ry + 3, reverted ? 0xFF99AABB : 0xFFFFFFFF, false);
+                    graphics.drawString(font, line, innerX + 6, ry + 2, reverted ? 0xFF99AABB : 0xFFFFFFFF, false);
                     String badge = reverted && !r.revertedBy().isEmpty()
                         ? "Reverted by " + r.revertedBy()
                         : r.state();
-                    graphics.drawString(font, badge, innerX + 6, ry + 12, 0xFFFFC978, false);
+                    graphics.drawString(font, badge, innerX + 6, ry + 11, 0xFFFFC978, false);
                 }
             }
         }
 
+        ClientOverlayState.setHoveredTimelineRow(newHovered);
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 

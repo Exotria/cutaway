@@ -1,8 +1,11 @@
 package io.github.exotria.cutaway.mc.client;
 
+import io.github.exotria.cutaway.core.math.DraftingFloorMath;
 import io.github.exotria.cutaway.mc.CutawayConfig;
+import io.github.exotria.cutaway.mc.CutawayTags;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.compat.create.CreateClientCompat;
+import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
@@ -10,6 +13,7 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Blocks;
@@ -26,10 +30,9 @@ import java.util.List;
 
 /**
  * Chunk-baked {@link IDynamicBakedModel} for {@code cutaway:proxy_block}.
- * Reads the thread-safe {@code cachedState} and snapshotted {@code ModelData}, delegates render
- * layers, falls back to Create static {@code PartialModel}s for kinetic shafts/cogwheels, applies
- * {@link QuadTransformers#settingMaxEmissivity()} for fullbright readability, and wraps lookups
- * in {@code try/catch} so misbehaving modded blocks never crash the client.
+ * Respects per-player {@code Y-Ceiling Clip} and {@code Mechanics Only} cutaway view filters,
+ * bakes Create static {@code PartialModel}s for shafts/cogwheels, applies fullbright emissivity,
+ * and wraps lookups in {@code try/catch} for crash safety.
  */
 public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
 
@@ -55,6 +58,9 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
         if (cached == null || cached.isAir()) {
             return List.of();
         }
+        if (isFilteredOutForLocalPlayer(cached, extraData.get(ProxyBlockEntity.TARGET_POS_PROP))) {
+            return List.of();
+        }
         ModelData wrapped = extraData.get(ProxyBlockEntity.WRAPPED_MODEL_DATA_PROP);
         if (wrapped == null) {
             wrapped = ModelData.EMPTY;
@@ -64,8 +70,6 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
             BakedModel targetModel = dispatcher.getBlockModel(cached);
             List<BakedQuad> quads = targetModel.getQuads(cached, side, rand, wrapped, renderType);
 
-            // Create kinetic blocks (shafts, cogwheels) have empty baked BlockState models because
-            // they normally render via Flywheel/BER; bake their static PartialModel directly here.
             if (quads.isEmpty()) {
                 BakedModel kineticPartial = CreateClientCompat.resolveStaticKineticModel(cached);
                 if (kineticPartial != null) {
@@ -92,6 +96,9 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
         if (cached == null || cached.isAir()) {
             return ChunkRenderTypeSet.none();
         }
+        if (isFilteredOutForLocalPlayer(cached, data.get(ProxyBlockEntity.TARGET_POS_PROP))) {
+            return ChunkRenderTypeSet.none();
+        }
         ModelData wrapped = data.get(ProxyBlockEntity.WRAPPED_MODEL_DATA_PROP);
         if (wrapped == null) {
             wrapped = ModelData.EMPTY;
@@ -106,6 +113,23 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
         } catch (Throwable ignored) {
             return ChunkRenderTypeSet.of(RenderType.translucent());
         }
+    }
+
+    private static boolean isFilteredOutForLocalPlayer(BlockState cached, @Nullable BlockPos targetPos) {
+        RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
+        if (!snap.hasRoom()) {
+            return false;
+        }
+        if ("MECHANICS_ONLY".equals(snap.viewFilterLabel()) && cached.is(CutawayTags.HULL_DECORATIVE)) {
+            return true;
+        }
+        if (snap.hasCeilingClip() && targetPos != null) {
+            int approxProxyY = targetPos.getY() * Math.max(1, snap.strideY());
+            if (DraftingFloorMath.isHiddenByCeilingClip(approxProxyY, snap.draftingFloorY(), snap.ceilingClipOffset())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

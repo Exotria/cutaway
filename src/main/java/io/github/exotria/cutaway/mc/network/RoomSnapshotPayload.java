@@ -12,8 +12,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Server-to-client snapshot syncing active CutawayRoom status, dual-model selection highlights,
- * Tier 1 pulsing red {@code canSurvive} warnings, and Timeline rows to the client HUD & 2D Control Panel.
+ * Server-to-client snapshot syncing active CutawayRoom status, per-player virtual Drafting Floor
+ * and Y-Ceiling Clip, view filters, dual-model selection highlights, Tier 1 support warnings,
+ * and rich Timeline rows (including hover-to-highlight footprints & transform arrow vectors).
  */
 public record RoomSnapshotPayload(
     boolean openScreen,
@@ -27,6 +28,16 @@ public record RoomSnapshotPayload(
     int openSeamsCount,
     int overlayMask,
     int selectionColor,
+    boolean hasDraftingFloor,
+    int draftingFloorY,
+    boolean hasCeilingClip,
+    int ceilingClipOffset,
+    String viewFilterLabel,
+    boolean dimUnselected,
+    boolean useHingePivot,
+    boolean symmetryEnabled,
+    BlockPos proxyBoundsMin,
+    BlockPos proxyBoundsMax,
     List<BlockPos> selectedRealCoords,
     List<BlockPos> selectedProxyCoords,
     List<BlockPos> invalidRealCoords,
@@ -43,7 +54,12 @@ public record RoomSnapshotPayload(
         String summary,
         String revertedBy,
         boolean canRevert,
-        boolean canRedo
+        boolean canRedo,
+        String visualOpType,
+        BlockPos visualDeltaOrPivot,
+        int visualAxisOrdinal,
+        int visualQuarterTurns,
+        List<BlockPos> footprintProxyCoords
     ) {}
 
     public static final Type<RoomSnapshotPayload> TYPE =
@@ -58,6 +74,8 @@ public record RoomSnapshotPayload(
         return new RoomSnapshotPayload(
             openScreen, false, "NONE", "NONE", "PAUSED",
             1, 1, 1, 0, 0, 0x3BA7FF,
+            false, 64, false, 4, "ALL", false, false, false,
+            BlockPos.ZERO, BlockPos.ZERO,
             List.of(), List.of(), List.of(), List.of(), List.of()
         );
     }
@@ -74,6 +92,16 @@ public record RoomSnapshotPayload(
         buf.writeVarInt(p.openSeamsCount);
         buf.writeVarInt(p.overlayMask);
         buf.writeInt(p.selectionColor);
+        buf.writeBoolean(p.hasDraftingFloor);
+        buf.writeVarInt(p.draftingFloorY);
+        buf.writeBoolean(p.hasCeilingClip);
+        buf.writeVarInt(p.ceilingClipOffset);
+        buf.writeUtf(p.viewFilterLabel, 24);
+        buf.writeBoolean(p.dimUnselected);
+        buf.writeBoolean(p.useHingePivot);
+        buf.writeBoolean(p.symmetryEnabled);
+        buf.writeBlockPos(p.proxyBoundsMin);
+        buf.writeBlockPos(p.proxyBoundsMax);
         writePosList(buf, p.selectedRealCoords);
         writePosList(buf, p.selectedProxyCoords);
         writePosList(buf, p.invalidRealCoords);
@@ -89,6 +117,11 @@ public record RoomSnapshotPayload(
             buf.writeUtf(r.revertedBy == null ? "" : r.revertedBy, 48);
             buf.writeBoolean(r.canRevert);
             buf.writeBoolean(r.canRedo);
+            buf.writeUtf(r.visualOpType == null ? "NONE" : r.visualOpType, 16);
+            buf.writeBlockPos(r.visualDeltaOrPivot == null ? BlockPos.ZERO : r.visualDeltaOrPivot);
+            buf.writeVarInt(r.visualAxisOrdinal);
+            buf.writeVarInt(r.visualQuarterTurns);
+            writePosList(buf, r.footprintProxyCoords == null ? List.of() : r.footprintProxyCoords);
         }
     }
 
@@ -104,6 +137,16 @@ public record RoomSnapshotPayload(
         int openSeams = buf.readVarInt();
         int overlayMask = buf.readVarInt();
         int selColor = buf.readInt();
+        boolean hasFloor = buf.readBoolean();
+        int floorY = buf.readVarInt();
+        boolean hasClip = buf.readBoolean();
+        int clipOff = buf.readVarInt();
+        String filterLabel = buf.readUtf(24);
+        boolean dimUnsel = buf.readBoolean();
+        boolean hinge = buf.readBoolean();
+        boolean sym = buf.readBoolean();
+        BlockPos minB = buf.readBlockPos();
+        BlockPos maxB = buf.readBlockPos();
         List<BlockPos> selReal = readPosList(buf);
         List<BlockPos> selProxy = readPosList(buf);
         List<BlockPos> invReal = readPosList(buf);
@@ -120,12 +163,19 @@ public record RoomSnapshotPayload(
                 buf.readUtf(128),
                 buf.readUtf(48),
                 buf.readBoolean(),
-                buf.readBoolean()
+                buf.readBoolean(),
+                buf.readUtf(16),
+                buf.readBlockPos(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                readPosList(buf)
             ));
         }
         return new RoomSnapshotPayload(
             openScreen, hasRoom, roomState, viewModeLabel, tickModeLabel,
             sx, sy, sz, openSeams, overlayMask, selColor,
+            hasFloor, floorY, hasClip, clipOff, filterLabel, dimUnsel, hinge, sym,
+            minB, maxB,
             selReal, selProxy, invReal, invProxy, rows
         );
     }

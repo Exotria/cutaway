@@ -10,6 +10,8 @@
     "AbstractContainerMenuStillValidMixin",
     "BlockBehaviourCanSurviveMixin",
     "PlayerProxyReachMixin",
+    "VirtualFloorCollisionMixin",
+    "ServerGamePacketListenerAntiFlightMixin",
     "SubLevelHeatMapManagerMixin",
     "ProxyBlockEntityGogglesMixin"
   ],
