@@ -2,6 +2,7 @@ package io.github.exotria.cutaway.mc.item;
 
 import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
+import io.github.exotria.cutaway.mc.client.CutawayClient;
 import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -21,8 +22,8 @@ import org.jetbrains.annotations.NotNull;
 import java.util.List;
 
 /**
- * Single zero-durability Create-wrench-style Drafting Multitool supporting Project/Open,
- * Seam Separator, Select, Transform, and Open Console modes.
+ * Single zero-durability Create-wrench-style Drafting Multitool supporting Open Console,
+ * Project/Open, Seam Separator, Select, and Transform modes via radial wheel or Alt+Scroll.
  */
 public class DraftingMultitoolItem extends Item {
 
@@ -56,7 +57,12 @@ public class DraftingMultitoolItem extends Item {
             }
             return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
         }
-        return InteractionResultHolder.pass(stack);
+
+        // Right-click in air opens the Create-style radial mode wheel (with Open Console at top)
+        if (level.isClientSide) {
+            CutawayClient.openRadialWheel(getMode(stack));
+        }
+        return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
 
     @Override
@@ -80,7 +86,7 @@ public class DraftingMultitoolItem extends Item {
 
         return switch (mode) {
             case OPEN_CONSOLE -> {
-                manager.sendStatusSummary(serverPlayer);
+                manager.sendSnapshotToPlayer(serverPlayer, true);
                 yield InteractionResult.SUCCESS;
             }
             case PROJECT -> {
@@ -135,6 +141,6 @@ public class DraftingMultitoolItem extends Item {
         @NotNull TooltipFlag tooltipFlag
     ) {
         tooltipComponents.add(Component.literal("Mode: ").append(getMode(stack).displayName()));
-        tooltipComponents.add(Component.literal("Shift + Right-Click in air to cycle mode"));
+        tooltipComponents.add(Component.literal("Right-Click air: Radial Wheel | Alt+Scroll: Cycle"));
     }
 }

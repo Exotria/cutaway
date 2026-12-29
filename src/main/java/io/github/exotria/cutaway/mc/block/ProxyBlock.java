@@ -1,17 +1,23 @@
 package io.github.exotria.cutaway.mc.block;
 
+import io.github.exotria.cutaway.mc.compat.create.CreateCompat;
 import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -25,9 +31,12 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
+
 /**
  * Non-colliding, non-suffocating proxy block mirrored in the shared ProxyView.
- * Delegates shape, Pick Block, mining progress, and interactions back to the real target block.
+ * Delegates shape, Pick Block, Survival mining & direct-to-inventory drops, stride-aligned
+ * placement (with occupied-across-seam protection), Create tools, and GUIs to the real target block.
  */
 public class ProxyBlock extends Block implements EntityBlock {
 
@@ -109,6 +118,42 @@ public class ProxyBlock extends Block implements EntityBlock {
         return super.getDestroyProgress(state, player, level, pos);
     }
 
+    /**
+     * Forwards Survival & Creative block breaking from the proxy to the real contraption block,
+     * routing Survival drops directly into the player's inventory (falling neatly at player feet on
+     * overflow) so items never scatter off a floating sub-level.
+     */
+    @Override
+    public @NotNull BlockState playerWillDestroy(
+        @NotNull Level level,
+        @NotNull BlockPos pos,
+        @NotNull BlockState state,
+        @NotNull Player player
+    ) {
+        if (!level.isClientSide && level instanceof ServerLevel serverLevel
+            && level.getBlockEntity(pos) instanceof ProxyBlockEntity proxyBe) {
+            BlockPos realPos = proxyBe.getTargetLocalPos();
+            BlockState realState = serverLevel.getBlockState(realPos);
+            if (!realState.isAir()) {
+                if (!player.isCreative()) {
+                    ItemStack tool = player.getMainHandItem();
+                    BlockEntity realBe = serverLevel.getBlockEntity(realPos);
+                    if (!realState.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(realState)) {
+                        List<ItemStack> drops = Block.getDrops(realState, serverLevel, realPos, realBe, player, tool);
+                        for (ItemStack drop : drops) {
+                            if (!player.getInventory().add(drop)) {
+                                player.drop(drop, false);
+                            }
+                        }
+                    }
+                    tool.mineBlock(serverLevel, realState, realPos, player);
+                }
+                serverLevel.setBlock(realPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+            }
+        }
+        return super.playerWillDestroy(level, pos, state, player);
+    }
+
     @Override
     protected @NotNull InteractionResult useWithoutItem(
         @NotNull BlockState state,
@@ -143,17 +188,53 @@ public class ProxyBlock extends Block implements EntityBlock {
         @NotNull BlockHitResult hitResult
     ) {
         if (level.isClientSide) {
+            return ItemInteractionResult.SUCCESS;
+        }
+        if (!(level instanceof ServerLevel serverLevel)
+            || !(player instanceof ServerPlayer serverPlayer)
+            || !(level.getBlockEntity(pos) instanceof ProxyBlockEntity proxyBe)) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof ProxyBlockEntity proxyBe) {
-            BlockPos realPos = proxyBe.getTargetLocalPos();
-            BlockHitResult remappedHit = remapHitResult(hitResult, pos, realPos);
-            CutawayRoomManager.get(serverLevel).recordForwardedTarget(player.getUUID(), pos, realPos);
-            BlockState realState = serverLevel.getBlockState(realPos);
-            if (!realState.isAir()) {
-                return realState.useItemOn(stack, serverLevel, player, hand, remappedHit);
+
+        BlockPos realPos = proxyBe.getTargetLocalPos();
+        BlockHitResult remappedHit = remapHitResult(hitResult, pos, realPos);
+        CutawayRoomManager.get(serverLevel).recordForwardedTarget(player.getUUID(), pos, realPos);
+
+        // 1. Create tool parity: Wrench (IWrenchable), Clipboard, and Two-Click Pairing (Glue/Belts/Links)
+        InteractionResult createRes = CreateCompat.tryHandleProxyToolUse(
+            serverLevel, serverPlayer, hand, stack, realPos, remappedHit
+        );
+        if (createRes.consumesAction()) {
+            return ItemInteractionResult.sidedSuccess(false);
+        }
+
+        // 2. Forward non-sneaking right-click with item to real block interaction first (e.g. fuel/dye/GUI)
+        BlockState realState = serverLevel.getBlockState(realPos);
+        if (!player.isShiftKeyDown() && !realState.isAir()) {
+            ItemInteractionResult forwarded = realState.useItemOn(stack, serverLevel, player, hand, remappedHit);
+            if (forwarded.consumesAction()) {
+                return forwarded;
             }
         }
+
+        // 3. Stride-aligned block placement jumping across air/seam gaps (Design Doc Section 3D & 5A)
+        if (stack.getItem() instanceof BlockItem blockItem) {
+            BlockPos realTargetPos = realPos.relative(hitResult.getDirection());
+            BlockState existing = serverLevel.getBlockState(realTargetPos);
+            if (!existing.isAir() && !existing.canBeReplaced()) {
+                serverPlayer.displayClientMessage(
+                    Component.translatable("cutaway.message.occupied_across_seam"),
+                    true
+                );
+                return ItemInteractionResult.FAIL;
+            }
+            BlockPlaceContext placeCtx = new BlockPlaceContext(serverLevel, player, hand, stack, remappedHit);
+            InteractionResult placed = blockItem.place(placeCtx);
+            if (placed.consumesAction()) {
+                return ItemInteractionResult.sidedSuccess(false);
+            }
+        }
+
         return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
     }
 

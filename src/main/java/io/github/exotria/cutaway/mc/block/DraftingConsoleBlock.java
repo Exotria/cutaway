@@ -26,8 +26,8 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Placeable Drafting Console / Anchor block. Right-clicking opens/reports room controls;
- * Shift + Right-Clicking with the Drafting Multitool triggers emergency room collapse.
+ * Placeable Drafting Console / Anchor block. Right-clicking opens the Create-styled 2D Control
+ * Panel; Shift + Right-Clicking with the Drafting Multitool triggers emergency room collapse.
  */
 public class DraftingConsoleBlock extends Block implements EntityBlock {
 
@@ -87,7 +87,7 @@ public class DraftingConsoleBlock extends Block implements EntityBlock {
         @NotNull BlockHitResult hitResult
     ) {
         if (!level.isClientSide && level instanceof ServerLevel serverLevel && player instanceof ServerPlayer sp) {
-            CutawayRoomManager.get(serverLevel).sendStatusSummary(sp);
+            CutawayRoomManager.get(serverLevel).sendSnapshotToPlayer(sp, true);
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
     }
