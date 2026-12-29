@@ -23,7 +23,7 @@ public final class CutawayNetworking {
     private CutawayNetworking() {}
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(CutawayMod.MOD_ID).versioned("4");
+        PayloadRegistrar registrar = event.registrar(CutawayMod.MOD_ID).versioned("5");
 
         registrar.playToClient(
             SeamPulsePayload.TYPE,
@@ -47,6 +47,12 @@ public final class CutawayNetworking {
             DiagnosticFlashPayload.TYPE,
             DiagnosticFlashPayload.STREAM_CODEC,
             (payload, context) -> context.enqueueWork(() -> ClientOverlayState.triggerDiagnosticFlash(payload))
+        );
+
+        registrar.playToClient(
+            SchematicOverlayPayload.TYPE,
+            SchematicOverlayPayload.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(() -> ClientOverlayState.applySchematicOverlay(payload))
         );
 
         registrar.playToServer(
@@ -93,6 +99,10 @@ public final class CutawayNetworking {
     }
 
     public static void sendToPlayer(ServerPlayer player, DiagnosticFlashPayload payload) {
+        PacketDistributor.sendToPlayer(player, payload);
+    }
+
+    public static void sendToPlayer(ServerPlayer player, SchematicOverlayPayload payload) {
         PacketDistributor.sendToPlayer(player, payload);
     }
 }

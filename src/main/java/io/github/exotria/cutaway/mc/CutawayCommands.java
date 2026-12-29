@@ -48,6 +48,27 @@ public final class CutawayCommands {
                 boolean ok = AutoGlueService.tryAutoGlue(player.serverLevel(), player, bhr.getBlockPos());
                 return ok ? 1 : 0;
             }))
+            .then(Commands.literal("overlay")
+                .then(Commands.literal("load")
+                    .executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        return CutawayRoomManager.get(player.serverLevel()).loadSchematicOverlay(player, null) ? 1 : 0;
+                    })
+                    .then(Commands.argument("filename", com.mojang.brigadier.arguments.StringArgumentType.word()).executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        String fn = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "filename");
+                        return CutawayRoomManager.get(player.serverLevel()).loadSchematicOverlay(player, fn) ? 1 : 0;
+                    }))
+                )
+                .then(Commands.literal("clear").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    io.github.exotria.cutaway.mc.network.CutawayNetworking.sendToPlayer(
+                        player, io.github.exotria.cutaway.mc.network.SchematicOverlayPayload.cleared()
+                    );
+                    ctx.getSource().sendSuccess(() -> Component.literal("Cleared Schematic Ghost Overlay."), false);
+                    return 1;
+                }))
+            )
             .then(Commands.literal("mode")
                 .then(Commands.literal("compact").executes(ctx -> switchMode(ctx.getSource(), ViewMode.COMPACT_SEAMS)))
                 .then(Commands.literal("stride2").executes(ctx -> switchMode(ctx.getSource(), ViewMode.GLOBAL_STRIDE_2)))

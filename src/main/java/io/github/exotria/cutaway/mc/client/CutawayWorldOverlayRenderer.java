@@ -155,6 +155,17 @@ public final class CutawayWorldOverlayRenderer {
             }
         }
 
+        // 7b. Schematic Ghost Overlay (missing = blueprint cyan, mismatched = amber)
+        io.github.exotria.cutaway.mc.network.SchematicOverlayPayload schem = ClientOverlayState.schematicOverlay();
+        if (schem.active()) {
+            for (BlockPos pos : schem.missingProxyCoords()) {
+                LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).deflate(0.06), 0.20f, 0.85f, 1.0f, alpha * 0.85f);
+            }
+            for (BlockPos pos : schem.mismatchedProxyCoords()) {
+                LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.02), 1.0f, 0.70f, 0.15f, alpha);
+            }
+        }
+
         // 8. Ping Twin tracer beams (real <-> proxy)
         for (ClientOverlayState.ActivePing ping : pings) {
             float fade = Math.max(0.0f, 1.0f - (now - ping.createdAtMs()) / 1600.0f);

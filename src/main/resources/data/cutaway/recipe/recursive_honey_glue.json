@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " H ",
+    "ISI",
+    " R "
+  ],
+  "key": {
+    "H": { "item": "minecraft:honeycomb" },
+    "I": { "item": "minecraft:iron_ingot" },
+    "S": { "item": "minecraft:slime_ball" },
+    "R": { "item": "minecraft:redstone" }
+  },
+  "result": {
+    "id": "cutaway:recursive_honey_glue",
+    "count": 1
+  }
+}

@@ -54,7 +54,10 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         PING_TWIN,
         // Milestone 4 additions: Allowlisted Dry-Run 1t & Recursive Floating Auto-Glue
         RUN_DRY_RUN_1T,
-        RUN_AUTO_GLUE
+        RUN_AUTO_GLUE,
+        // Milestone 5 additions: Schematic Ghost Overlay loader
+        LOAD_LATEST_OVERLAY,
+        CLEAR_OVERLAY
     }
 
     public static final Type<RoomActionPayload> TYPE =

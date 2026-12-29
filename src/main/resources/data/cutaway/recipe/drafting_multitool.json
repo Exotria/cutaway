@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " GA",
+    " SG",
+    "I  "
+  ],
+  "key": {
+    "G": { "item": "minecraft:gold_ingot" },
+    "A": { "item": "minecraft:amethyst_shard" },
+    "S": { "item": "minecraft:spyglass" },
+    "I": { "item": "minecraft:iron_ingot" }
+  },
+  "result": {
+    "id": "cutaway:drafting_multitool",
+    "count": 1
+  }
+}

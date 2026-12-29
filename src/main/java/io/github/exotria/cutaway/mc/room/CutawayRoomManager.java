@@ -468,6 +468,11 @@ public final class CutawayRoomManager {
                     AutoGlueService.tryAutoGlue(level, player, SableSublevelAdapter.toBlockPos(seed));
                 }
             }
+            case LOAD_LATEST_OVERLAY -> loadSchematicOverlay(player, null);
+            case CLEAR_OVERLAY -> {
+                CutawayNetworking.sendToPlayer(player, io.github.exotria.cutaway.mc.network.SchematicOverlayPayload.cleared());
+                player.displayClientMessage(Component.literal("Cleared Schematic Ghost Overlay."), true);
+            }
             case PERSONAL_UNDO -> {
                 TimelineActionResult res = room.timeline().undoPersonal(player.getUUID(), player.getGameProfile().getName(), adapter);
                 handleTimelineResult(room, player, res);
@@ -537,6 +542,24 @@ public final class CutawayRoomManager {
         sendCoordsFlash(player, mapper, res.predictedStateChanges(), 0xFFB83B, 3000);
         // Flash neutral grey "Skipped in Dry-Run" outlines for unknown modded BEs
         sendCoordsFlash(player, mapper, res.skippedUnknownBes(), 0x9AA4B0, 3000);
+    }
+
+    public boolean loadSchematicOverlay(ServerPlayer player, @Nullable String fileName) {
+        CutawayRoom room = primaryRoom();
+        if (room == null) {
+            player.displayClientMessage(Component.translatable("cutaway.message.no_active_room"), true);
+            return false;
+        }
+        ProxyCluster root = room.rootCluster();
+        Map<IntVec3, BlockData> liveBlocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
+        SchematicOverlayLoader.LoadOutcome outcome = SchematicOverlayLoader.loadAndDiff(
+            level, fileName, root.realBounds().min(), root.mapper(), liveBlocks
+        );
+        player.displayClientMessage(Component.literal(outcome.message()), true);
+        if (outcome.success()) {
+            CutawayNetworking.sendToPlayer(player, outcome.payload());
+        }
+        return outcome.success();
     }
 
     private void sendCoordsFlash(ServerPlayer player, CoordinateMapper mapper, Set<IntVec3> realCoords, int rgb, int durationMs) {
