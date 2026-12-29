@@ -147,4 +147,32 @@ class CutawayRoomTest {
         assertFalse(blocked.success());
         assertEquals(TerrainClearanceSolver.Status.BLOCKED, blocked.clearanceStatus());
     }
+
+    @Test
+    void tickSteppingInsertsBarrierAndOverlayTogglesWork() {
+        HeadlessSublevelAdapter adapter = new HeadlessSublevelAdapter();
+        UUID hull = UUID.randomUUID();
+        UUID alice = UUID.randomUUID();
+        HeadlessSublevelAdapter.SublevelRecord hullRec = adapter.registerSublevel(
+            hull, "hull", new SublevelPose(0, 64, 0, 0, 0, 0)
+        );
+        hullRec.blocks.put(new IntVec3(0, 0, 0), BlockData.solid("minecraft:stone"));
+
+        CutawayRoom room = CutawayRoom.open(hull, ViewMode.GLOBAL_STRIDE_2, 10_000, 50, 100, 4, 0L, adapter);
+        room.tick(1L, adapter);
+        assertEquals(RoomState.ACTIVE, room.state());
+
+        assertTrue(room.stepTicks(2, alice, "Alice", 0x3BA7FF, 2L, 200L));
+        assertEquals(io.github.exotria.cutaway.core.room.TickMode.STEPPING, room.tickMode());
+        room.tick(3L, adapter);
+        assertEquals(io.github.exotria.cutaway.core.room.TickMode.STEPPING, room.tickMode());
+        room.tick(4L, adapter);
+        assertEquals(io.github.exotria.cutaway.core.room.TickMode.PAUSED, room.tickMode());
+        assertEquals(1, room.timeline().entriesNewestFirst().size());
+
+        room.toggleOverlay(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS);
+        assertTrue(room.overlays().contains(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS));
+        room.toggleOverlay(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS);
+        assertFalse(room.overlays().contains(io.github.exotria.cutaway.core.room.OverlayFlag.GLUE_ORPHANS));
+    }
 }

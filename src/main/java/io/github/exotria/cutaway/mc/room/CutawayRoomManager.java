@@ -4,13 +4,18 @@ import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import io.github.exotria.cutaway.core.math.Axis3D;
 import io.github.exotria.cutaway.core.math.CoordinateMapper;
 import io.github.exotria.cutaway.core.math.Direction3D;
+import io.github.exotria.cutaway.core.math.IntBounds;
 import io.github.exotria.cutaway.core.math.IntVec3;
 import io.github.exotria.cutaway.core.math.ViewMode;
 import io.github.exotria.cutaway.core.room.CutawayRoom;
+import io.github.exotria.cutaway.core.room.OverlayFlag;
 import io.github.exotria.cutaway.core.room.PlayerRoomState;
 import io.github.exotria.cutaway.core.room.ProxyCluster;
+import io.github.exotria.cutaway.core.room.TickMode;
 import io.github.exotria.cutaway.core.room.ViewPreset;
 import io.github.exotria.cutaway.core.timeline.SublevelCoord;
+import io.github.exotria.cutaway.core.timeline.TimelineActionResult;
+import io.github.exotria.cutaway.core.timeline.TimelineEntry;
 import io.github.exotria.cutaway.core.transform.TransformOp;
 import io.github.exotria.cutaway.core.transform.TransformResult;
 import io.github.exotria.cutaway.mc.CutawayConfig;
@@ -18,6 +23,8 @@ import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.SilentRemovalGuard;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
 import io.github.exotria.cutaway.mc.network.CutawayNetworking;
+import io.github.exotria.cutaway.mc.network.RoomActionPayload;
+import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import io.github.exotria.cutaway.mc.network.SeamPulsePayload;
 import io.github.exotria.cutaway.mc.sable.SableSublevelAdapter;
 import net.minecraft.core.BlockPos;
@@ -43,7 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-{@link ServerLevel} manager coordinating active {@link CutawayRoom}s, Mixin fast-path guards,
- * forwarded GUI targets, Real -> Proxy syncing, and crash-safe recovery.
+ * forwarded GUI targets, Real -> Proxy syncing, Control Panel actions, and crash-safe recovery.
  */
 public final class CutawayRoomManager {
 
@@ -101,10 +108,6 @@ public final class CutawayRoomManager {
         return activeForwardedTargets.get(playerUuid);
     }
 
-    /**
-     * Checks whether a real block coordinate sits inside a tracked frozen sub-level (used to scope
-     * {@code canSurvive} suppression strictly to active Cutaway rooms).
-     */
     public boolean isPosInFrozenTarget(BlockPos pos) {
         if (roomsByTargetSublevel.isEmpty()) {
             return false;
@@ -164,6 +167,7 @@ public final class CutawayRoomManager {
         CutawayRoom existing = roomsByTargetSublevel.get(targetId);
         if (existing != null) {
             existing.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
+            sendSnapshotToPlayer(player, false);
             player.displayClientMessage(Component.literal("Joined active Cutaway room."), true);
             return InteractionResult.SUCCESS;
         }
@@ -181,6 +185,7 @@ public final class CutawayRoomManager {
             );
             room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
             registerRoom(room);
+            sendSnapshotToPlayer(player, false);
             player.displayClientMessage(Component.literal("Opening Cutaway room..."), true);
             return InteractionResult.SUCCESS;
         } catch (RuntimeException ex) {
@@ -213,6 +218,7 @@ public final class CutawayRoomManager {
         CutawayNetworking.sendToTracking(level, proxyBe.getBlockPos(), new SeamPulsePayload(
             proxyBe.getBlockPos(), dir.axis().ordinal(), cutIndex, !reduce
         ));
+        broadcastSnapshot(room);
         player.displayClientMessage(Component.literal(res.message()), true);
         return InteractionResult.SUCCESS;
     }
@@ -233,6 +239,7 @@ public final class CutawayRoomManager {
         } else {
             pState.activeSelection().add(realCoord);
         }
+        sendSnapshotToPlayer(player, false);
         player.displayClientMessage(
             Component.literal("Selected " + pState.activeSelection().size() + " block(s)."),
             true
@@ -274,9 +281,270 @@ public final class CutawayRoomManager {
             if (res.timelineEntry() != null) {
                 syncRealCoordsToProxy(room, res.timelineEntry().footprint().keySet());
             }
+            broadcastSnapshot(room);
             return InteractionResult.SUCCESS;
         }
         return InteractionResult.FAIL;
+    }
+
+    /**
+     * Handles all actions dispatched from the Create-styled 2D Control Panel screen.
+     */
+    public void handleControlPanelAction(ServerPlayer player, RoomActionPayload payload) {
+        CutawayRoom room = primaryRoom();
+        if (payload.action() == RoomActionPayload.Action.REQUEST_SYNC) {
+            sendSnapshotToPlayer(player, false);
+            return;
+        }
+        if (room == null) {
+            player.displayClientMessage(Component.translatable("cutaway.message.no_active_room"), true);
+            CutawayNetworking.sendToPlayer(player, RoomSnapshotPayload.empty(false));
+            return;
+        }
+
+        long now = level.getGameTime();
+        long ts = System.currentTimeMillis();
+        PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), now);
+        boolean allowTeammateRevert = CutawayConfig.SERVER.allowTeammateRevert.get();
+
+        switch (payload.action()) {
+            case SET_VIEW_MODE_COMPACT -> applySeamResult(room, player, room.switchViewMode(ViewMode.COMPACT_SEAMS, now, adapter));
+            case SET_VIEW_MODE_STRIDE2 -> applySeamResult(room, player, room.switchViewMode(ViewMode.GLOBAL_STRIDE_2, now, adapter));
+            case SET_VIEW_MODE_DECK -> applySeamResult(room, player, room.switchViewMode(ViewMode.DECK_SLICE, now, adapter));
+            case RESET_SEAMS -> applySeamResult(room, player, room.resetAllSeams(now, adapter));
+            case CLEAR_SELECTION -> {
+                pState.activeSelection().clear();
+                sendSnapshotToPlayer(player, false);
+            }
+            case PERSONAL_UNDO -> {
+                TimelineActionResult res = room.timeline().undoPersonal(player.getUUID(), player.getGameProfile().getName(), adapter);
+                handleTimelineResult(room, player, res);
+            }
+            case PERSONAL_REDO -> {
+                TimelineActionResult res = room.timeline().redoPersonal(player.getUUID(), adapter);
+                handleTimelineResult(room, player, res);
+            }
+            case REVERT_ENTRY -> {
+                TimelineActionResult res = room.timeline().revertEntry(
+                    payload.param(), player.getUUID(), player.getGameProfile().getName(), allowTeammateRevert, adapter
+                );
+                handleTimelineResult(room, player, res);
+            }
+            case REDO_ENTRY -> {
+                TimelineActionResult res = room.timeline().redoEntry(
+                    payload.param(), player.getUUID(), allowTeammateRevert, adapter
+                );
+                handleTimelineResult(room, player, res);
+            }
+            case COLLAPSE_ROOM -> {
+                ViewPreset preset = room.collapse(adapter, false);
+                unregisterRoom(room, preset);
+                player.displayClientMessage(Component.translatable("cutaway.message.room_collapsed"), true);
+                CutawayNetworking.sendToPlayer(player, RoomSnapshotPayload.empty(false));
+                return;
+            }
+            case TOGGLE_OVERLAY_SUPPORT -> room.toggleOverlay(OverlayFlag.SUPPORT_CHECK);
+            case TOGGLE_OVERLAY_GLUE -> room.toggleOverlay(OverlayFlag.GLUE_ORPHANS);
+            case TOGGLE_OVERLAY_CONNECTORS -> room.toggleOverlay(OverlayFlag.CONNECTORS);
+            case TOGGLE_OVERLAY_COM -> room.toggleOverlay(OverlayFlag.COM_MARKER);
+            case STEP_TICK_1 -> room.stepTicks(1, player.getUUID(), player.getGameProfile().getName(), pState.selectionColor(), now, ts);
+            case STEP_TICK_10 -> room.stepTicks(10, player.getUUID(), player.getGameProfile().getName(), pState.selectionColor(), now, ts);
+            case TOGGLE_LIVE_TICK -> room.setLiveLockedTick(
+                room.tickMode() != TickMode.LIVE_LOCKED_PHYSICS,
+                player.getUUID(), player.getGameProfile().getName(), pState.selectionColor(), now, ts
+            );
+            case ROTATE_SELECTION_Y_CW -> applySelectionRotate(room, player, pState, Axis3D.Y, 1, now, ts);
+            case ROTATE_SELECTION_Y_CCW -> applySelectionRotate(room, player, pState, Axis3D.Y, -1, now, ts);
+            case MIRROR_SELECTION_X -> applySelectionMirror(room, player, pState, Axis3D.X, now, ts);
+            case MIRROR_SELECTION_Z -> applySelectionMirror(room, player, pState, Axis3D.Z, now, ts);
+            default -> {}
+        }
+
+        broadcastSnapshot(room);
+    }
+
+    private void applySeamResult(CutawayRoom room, ServerPlayer player, CutawayRoom.SeamChangeResult res) {
+        if (res.success()) {
+            applyProxyWritesToMinecraft(res.clearedProxyPositions());
+            applyProxyWritesToMinecraft(res.writtenProxyPositions());
+        }
+        player.displayClientMessage(Component.literal(res.message()), true);
+    }
+
+    private void applySelectionRotate(
+        CutawayRoom room,
+        ServerPlayer player,
+        PlayerRoomState pState,
+        Axis3D axis,
+        int quarterTurns,
+        long now,
+        long ts
+    ) {
+        Optional<IntBounds> boundsOpt = pState.activeSelection().bounds();
+        if (boundsOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("Select blocks first to rotate."), true);
+            return;
+        }
+        IntVec3 pivot = boundsOpt.get().snappedCenterPivot();
+        TransformResult res = room.executeTransform(
+            pState.activeSelection().sublevelId(),
+            pState.activeSelection().positions(),
+            new TransformOp.Rotate(axis, pivot, quarterTurns),
+            player.getUUID(),
+            player.getGameProfile().getName(),
+            pState.selectionColor(),
+            now,
+            ts,
+            adapter
+        );
+        player.displayClientMessage(Component.literal(res.message()), true);
+        if (res.success()) {
+            pState.activeSelection().replaceWith(res.newSelectionCoords());
+            if (res.timelineEntry() != null) {
+                syncRealCoordsToProxy(room, res.timelineEntry().footprint().keySet());
+            }
+        }
+    }
+
+    private void applySelectionMirror(
+        CutawayRoom room,
+        ServerPlayer player,
+        PlayerRoomState pState,
+        Axis3D axis,
+        long now,
+        long ts
+    ) {
+        Optional<IntBounds> boundsOpt = pState.activeSelection().bounds();
+        if (boundsOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("Select blocks first to mirror."), true);
+            return;
+        }
+        IntVec3 pivot = boundsOpt.get().snappedCenterPivot();
+        TransformResult res = room.executeTransform(
+            pState.activeSelection().sublevelId(),
+            pState.activeSelection().positions(),
+            new TransformOp.Mirror(axis, pivot.get(axis)),
+            player.getUUID(),
+            player.getGameProfile().getName(),
+            pState.selectionColor(),
+            now,
+            ts,
+            adapter
+        );
+        player.displayClientMessage(Component.literal(res.message()), true);
+        if (res.success()) {
+            pState.activeSelection().replaceWith(res.newSelectionCoords());
+            if (res.timelineEntry() != null) {
+                syncRealCoordsToProxy(room, res.timelineEntry().footprint().keySet());
+            }
+        }
+    }
+
+    private void handleTimelineResult(CutawayRoom room, ServerPlayer player, TimelineActionResult res) {
+        player.displayClientMessage(Component.literal(res.message()), true);
+        if (res.success() && res.entry() != null) {
+            syncRealCoordsToProxy(room, res.entry().footprint().keySet());
+            if (res.teammateAction()) {
+                Component notice = Component.literal(player.getGameProfile().getName() + " updated teammate edit: " + res.entry().summary());
+                for (PlayerRoomState member : room.players()) {
+                    ServerPlayer sp = level.getServer().getPlayerList().getPlayer(member.playerUuid());
+                    if (sp != null && !sp.getUUID().equals(player.getUUID())) {
+                        sp.displayClientMessage(notice, true);
+                    }
+                }
+            }
+        }
+    }
+
+    public void sendSnapshotToPlayer(ServerPlayer player, boolean openScreen) {
+        CutawayRoom room = primaryRoom();
+        if (room == null) {
+            CutawayNetworking.sendToPlayer(player, RoomSnapshotPayload.empty(openScreen));
+            return;
+        }
+        CutawayNetworking.sendToPlayer(player, buildSnapshot(room, player, openScreen));
+    }
+
+    public void broadcastSnapshot(CutawayRoom room) {
+        for (PlayerRoomState member : room.players()) {
+            ServerPlayer sp = level.getServer().getPlayerList().getPlayer(member.playerUuid());
+            if (sp != null) {
+                CutawayNetworking.sendToPlayer(sp, buildSnapshot(room, sp, false));
+            }
+        }
+    }
+
+    private RoomSnapshotPayload buildSnapshot(CutawayRoom room, ServerPlayer player, boolean openScreen) {
+        ProxyCluster root = room.rootCluster();
+        CoordinateMapper mapper = root.mapper();
+        IntVec3 stride = mapper.baseStride();
+        String viewLabel = (stride.x() == 2 && stride.y() == 2 && stride.z() == 2)
+            ? "STRIDE 2"
+            : (stride.x() == 1 && stride.y() == 2 && stride.z() == 1) ? "DECK SLICE" : "COMPACT";
+        int seamCount = mapper.seams(Axis3D.X).size() + mapper.seams(Axis3D.Y).size() + mapper.seams(Axis3D.Z).size();
+
+        int overlayMask = 0;
+        for (OverlayFlag flag : room.overlays()) {
+            overlayMask |= (1 << flag.ordinal());
+        }
+
+        PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
+        List<BlockPos> selReal = new ArrayList<>();
+        List<BlockPos> selProxy = new ArrayList<>();
+        for (IntVec3 coord : pState.activeSelection().positions()) {
+            selReal.add(SableSublevelAdapter.toBlockPos(coord));
+            ProxyCluster c = room.clusters().get(pState.activeSelection().sublevelId());
+            if (c != null) {
+                selProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(coord)));
+            }
+        }
+
+        List<BlockPos> invReal = new ArrayList<>();
+        List<BlockPos> invProxy = new ArrayList<>();
+        if (room.overlays().contains(OverlayFlag.SUPPORT_CHECK)) {
+            for (SublevelCoord sc : room.findInvalidSupportBlocks(adapter)) {
+                invReal.add(SableSublevelAdapter.toBlockPos(sc.pos()));
+                ProxyCluster c = room.clusters().get(sc.sublevelId());
+                if (c != null) {
+                    invProxy.add(SableSublevelAdapter.toBlockPos(c.mapper().toProxy(sc.pos())));
+                }
+            }
+        }
+
+        List<RoomSnapshotPayload.TimelineRow> rows = new ArrayList<>();
+        for (TimelineEntry e : room.timeline().entriesNewestFirst()) {
+            rows.add(new RoomSnapshotPayload.TimelineRow(
+                e.entryId(),
+                e.kind().name(),
+                e.state().name(),
+                e.actorName(),
+                e.actorColor(),
+                e.summary(),
+                e.lastRevertedByName() == null ? "" : e.lastRevertedByName(),
+                room.timeline().canRevert(e, adapter),
+                room.timeline().canRedo(e, adapter)
+            ));
+        }
+
+        return new RoomSnapshotPayload(
+            openScreen,
+            true,
+            room.state().name(),
+            viewLabel,
+            room.tickMode().name(),
+            stride.x(), stride.y(), stride.z(),
+            seamCount,
+            overlayMask,
+            pState.selectionColor(),
+            selReal, selProxy,
+            invReal, invProxy,
+            rows
+        );
+    }
+
+    @Nullable
+    private CutawayRoom primaryRoom() {
+        return roomsById.isEmpty() ? null : roomsById.values().iterator().next();
     }
 
     public int switchViewMode(ServerPlayer player, ViewMode mode) {
@@ -286,6 +554,7 @@ public final class CutawayRoomManager {
             if (res.success()) {
                 applyProxyWritesToMinecraft(res.clearedProxyPositions());
                 applyProxyWritesToMinecraft(res.writtenProxyPositions());
+                broadcastSnapshot(room);
                 updated++;
             } else {
                 player.displayClientMessage(Component.literal(res.message()), true);
@@ -304,6 +573,7 @@ public final class CutawayRoomManager {
             if (room != null) {
                 ViewPreset preset = room.collapse(adapter, false);
                 unregisterRoom(room, preset);
+                CutawayNetworking.sendToPlayer(player, RoomSnapshotPayload.empty(false));
                 return 1;
             }
         }
@@ -319,15 +589,18 @@ public final class CutawayRoomManager {
             count++;
             if (!all) break;
         }
+        if (count > 0) {
+            CutawayNetworking.sendToPlayer(player, RoomSnapshotPayload.empty(false));
+        }
         return count;
     }
 
     public void sendStatusSummary(ServerPlayer player) {
-        if (roomsById.isEmpty()) {
+        CutawayRoom first = primaryRoom();
+        if (first == null) {
             player.displayClientMessage(Component.translatable("cutaway.message.no_active_room"), true);
             return;
         }
-        CutawayRoom first = roomsById.values().iterator().next();
         ProxyCluster root = first.rootCluster();
         player.displayClientMessage(
             Component.literal("Cutaway Room [" + first.state() + "] Stride=" + root.mapper().baseStride()
@@ -336,10 +609,6 @@ public final class CutawayRoomManager {
         );
     }
 
-    /**
-     * Called from {@code LevelChunkSetBlockStateMixin} when a block changes inside a tracked real sub-level.
-     * Stamps a manual-edit versionId (unless triggered by an internal atomic transform) and mirrors to ProxyView.
-     */
     public void onRealBlockChanged(BlockPos realPos, BlockState newState) {
         if (roomsByTargetSublevel.isEmpty() || SilentRemovalGuard.isInternalProxySyncActive()) {
             return;
@@ -361,12 +630,9 @@ public final class CutawayRoomManager {
             );
         }
         syncRealCoordsToProxy(room, List.of(new SublevelCoord(sub.getUniqueId(), coord)));
+        broadcastSnapshot(room);
     }
 
-    /**
-     * Called from {@code LevelSendBlockUpdatedMixin} when a real BlockEntity changes visually
-     * without altering its BlockState.
-     */
     public void onRealBlockVisualUpdated(BlockPos realPos) {
         if (roomsByTargetSublevel.isEmpty() || SilentRemovalGuard.isInternalProxySyncActive()) {
             return;

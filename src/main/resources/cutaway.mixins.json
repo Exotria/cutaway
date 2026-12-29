@@ -1,6 +1,7 @@
 {
   "required": true,
   "package": "io.github.exotria.cutaway.mc.mixin",
+  "plugin": "io.github.exotria.cutaway.mc.mixin.CutawayMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "minVersion": "0.8",
   "mixins": [
@@ -8,7 +9,9 @@
     "LevelSendBlockUpdatedMixin",
     "AbstractContainerMenuStillValidMixin",
     "BlockBehaviourCanSurviveMixin",
-    "SubLevelHeatMapManagerMixin"
+    "PlayerProxyReachMixin",
+    "SubLevelHeatMapManagerMixin",
+    "ProxyBlockEntityGogglesMixin"
   ],
   "client": [],
   "injectors": {

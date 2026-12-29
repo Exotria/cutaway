@@ -2,6 +2,7 @@ package io.github.exotria.cutaway.mc.client;
 
 import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
+import io.github.exotria.cutaway.mc.compat.create.CreateClientCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
@@ -26,9 +27,9 @@ import java.util.List;
 /**
  * Chunk-baked {@link IDynamicBakedModel} for {@code cutaway:proxy_block}.
  * Reads the thread-safe {@code cachedState} and snapshotted {@code ModelData}, delegates render
- * layers, applies {@link QuadTransformers#settingMaxEmissivity()} for fullbright readability,
- * and wraps lookups in {@code try/catch} so misbehaving modded blocks fall back cleanly instead
- * of crashing the client.
+ * layers, falls back to Create static {@code PartialModel}s for kinetic shafts/cogwheels, applies
+ * {@link QuadTransformers#settingMaxEmissivity()} for fullbright readability, and wraps lookups
+ * in {@code try/catch} so misbehaving modded blocks never crash the client.
  */
 public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
 
@@ -62,7 +63,17 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
             BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
             BakedModel targetModel = dispatcher.getBlockModel(cached);
             List<BakedQuad> quads = targetModel.getQuads(cached, side, rand, wrapped, renderType);
-            if (CutawayConfig.CLIENT.fullbrightProxyQuads.get()) {
+
+            // Create kinetic blocks (shafts, cogwheels) have empty baked BlockState models because
+            // they normally render via Flywheel/BER; bake their static PartialModel directly here.
+            if (quads.isEmpty()) {
+                BakedModel kineticPartial = CreateClientCompat.resolveStaticKineticModel(cached);
+                if (kineticPartial != null) {
+                    quads = kineticPartial.getQuads(cached, side, rand, ModelData.EMPTY, renderType);
+                }
+            }
+
+            if (CutawayConfig.CLIENT_SPEC.isLoaded() && CutawayConfig.CLIENT.fullbrightProxyQuads.get()) {
                 return MAX_EMISSIVE.process(quads);
             }
             return quads;
@@ -86,6 +97,10 @@ public final class ProxyDynamicBakedModel implements IDynamicBakedModel {
             wrapped = ModelData.EMPTY;
         }
         try {
+            BakedModel kineticPartial = CreateClientCompat.resolveStaticKineticModel(cached);
+            if (kineticPartial != null) {
+                return ChunkRenderTypeSet.of(RenderType.cutoutMipped());
+            }
             BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
             return dispatcher.getBlockModel(cached).getRenderTypes(cached, rand, wrapped);
         } catch (Throwable ignored) {

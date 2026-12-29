@@ -1,0 +1,61 @@
+package io.github.exotria.cutaway.mc.network;
+
+import io.github.exotria.cutaway.mc.CutawayMod;
+import io.netty.buffer.ByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceLocation;
+import org.jetbrains.annotations.NotNull;
+
+/**
+ * Client-to-server control panel action packet covering View, Tick & Diag, Transform, and Timeline tabs.
+ */
+public record RoomActionPayload(Action action, long param) implements CustomPacketPayload {
+
+    public enum Action {
+        REQUEST_SYNC,
+        SET_VIEW_MODE_COMPACT,
+        SET_VIEW_MODE_STRIDE2,
+        SET_VIEW_MODE_DECK,
+        RESET_SEAMS,
+        PERSONAL_UNDO,
+        PERSONAL_REDO,
+        COLLAPSE_ROOM,
+        TOGGLE_OVERLAY_SUPPORT,
+        TOGGLE_OVERLAY_GLUE,
+        TOGGLE_OVERLAY_CONNECTORS,
+        TOGGLE_OVERLAY_COM,
+        ROTATE_SELECTION_Y_CW,
+        ROTATE_SELECTION_Y_CCW,
+        MIRROR_SELECTION_X,
+        MIRROR_SELECTION_Z,
+        STEP_TICK_1,
+        STEP_TICK_10,
+        TOGGLE_LIVE_TICK,
+        REVERT_ENTRY,
+        REDO_ENTRY,
+        CLEAR_SELECTION
+    }
+
+    public static final Type<RoomActionPayload> TYPE =
+        new Type<>(ResourceLocation.fromNamespaceAndPath(CutawayMod.MOD_ID, "room_action"));
+
+    private static final StreamCodec<ByteBuf, Action> ACTION_CODEC =
+        ByteBufCodecs.idMapper(i -> Action.values()[Math.floorMod(i, Action.values().length)], Enum::ordinal);
+
+    public static final StreamCodec<ByteBuf, RoomActionPayload> STREAM_CODEC = StreamCodec.composite(
+        ACTION_CODEC, RoomActionPayload::action,
+        ByteBufCodecs.VAR_LONG, RoomActionPayload::param,
+        RoomActionPayload::new
+    );
+
+    public RoomActionPayload(Action action) {
+        this(action, 0L);
+    }
+
+    @Override
+    public @NotNull Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+}
