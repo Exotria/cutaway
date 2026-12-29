@@ -260,8 +260,7 @@ public final class CutawayControlPanelScreen extends Screen {
     }
 
     @Override
-    public void render(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        this.animTicks += partialTick;
+    public void renderBackground(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderTransparentBackground(graphics);
 
         RoomSnapshotPayload snapshot = ClientOverlayState.latestSnapshot();
@@ -335,6 +334,11 @@ public final class CutawayControlPanelScreen extends Screen {
         }
 
         ClientOverlayState.setHoveredTimelineRow(newHovered);
+    }
+
+    @Override
+    public void render(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        this.animTicks += partialTick;
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 

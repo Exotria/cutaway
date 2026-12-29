@@ -43,6 +43,7 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
+import org.joml.Vector3dc;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -70,6 +71,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SableSublevelAdapter implements ISublevelAdapter {
 
+    private static final int DEFAULT_PROXY_ANCHOR_OFFSET_Y = -24;
+
     public static final SubLevelLoadingTicketType<Unit> CUTAWAY_ROOM_TICKET =
         SubLevelLoadingTicketType.create(
             ResourceLocation.fromNamespaceAndPath(CutawayMod.MOD_ID, "room_active"),
@@ -79,7 +82,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     private final ServerLevel level;
     private final Map<UUID, FixedConstraintHandle> frozenConstraints = new ConcurrentHashMap<>();
     private final Set<UUID> proxyHostIds = ConcurrentHashMap.newKeySet();
-    private final Map<UUID, BlockPos> pendingProxySeeds = new ConcurrentHashMap<>();
+    private final Map<UUID, BlockPos> proxyAnchorPositions = new ConcurrentHashMap<>();
 
     public SableSublevelAdapter(ServerLevel level) {
         this.level = level;
@@ -220,29 +223,77 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         plot.expandIfNecessary(plotPos);
     }
 
+    public boolean isProxyAnchorPos(UUID proxyHostId, BlockPos plotPos) {
+        BlockPos anchor = proxyAnchorPositions.get(proxyHostId);
+        return anchor != null && anchor.equals(plotPos);
+    }
+
     /**
-     * Removes the temporary initial seed {@code ProxyBlock} placed at a proxy host's plot center
-     * once at least one real proxy block has been placed elsewhere in the plot.
+     * Relocates a proxy host's permanent invisible {@code ProxyAnchorBlock} if a proxy write targets
+     * its plot coordinate. Places the new anchor BEFORE removing the old one so Sable's mass tracker
+     * never transiently drops to zero.
      */
-    public void consumeUnusedProxySeedIfNeeded(UUID proxyHostId, Set<BlockPos> writtenNonAirPlotPositions) {
-        if (writtenNonAirPlotPositions.isEmpty()) {
+    public void relocateProxyAnchorIfNeeded(UUID proxyHostId, BlockPos targetPlotPos) {
+        BlockPos currentAnchor = proxyAnchorPositions.get(proxyHostId);
+        if (currentAnchor == null || !currentAnchor.equals(targetPlotPos)) {
             return;
         }
-        BlockPos seedPos = pendingProxySeeds.remove(proxyHostId);
-        if (seedPos == null) {
+        ServerSubLevel sub = getSubLevel(proxyHostId);
+        if (sub == null || sub.isRemoved()) {
             return;
         }
-        if (!writtenNonAirPlotPositions.contains(seedPos)) {
-            SilentRemovalGuard.runInternalProxySync(() -> {
-                level.removeBlockEntity(seedPos);
-                level.setBlock(seedPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
-            });
-            ServerSubLevel sub = getSubLevel(proxyHostId);
-            if (sub != null) {
-                sub.getPlot().updateBoundingBox();
-                sub.updateBoundingBox();
+        BlockPos nextAnchor = findFreeAnchorPos(currentAnchor);
+        if (nextAnchor == null || nextAnchor.equals(currentAnchor)) {
+            return;
+        }
+
+        boolean wasFrozen = frozenConstraints.containsKey(proxyHostId);
+        if (wasFrozen) {
+            releaseFreezeConstraint(proxyHostId);
+        }
+
+        ensurePlotChunkLoaded(sub, nextAnchor);
+        SilentRemovalGuard.runInternalProxySync(() -> {
+            level.setBlock(
+                nextAnchor,
+                CutawayRegistries.PROXY_ANCHOR.get().defaultBlockState(),
+                Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS
+            );
+            level.setBlock(
+                currentAnchor,
+                Blocks.AIR.defaultBlockState(),
+                Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS
+            );
+        });
+        proxyAnchorPositions.put(proxyHostId, nextAnchor.immutable());
+        sub.getPlot().updateBoundingBox();
+        sub.updateBoundingBox();
+
+        SubLevelPhysicsSystem physics = SubLevelPhysicsSystem.get(level);
+        if (physics != null && wasFrozen) {
+            PhysicsPipeline pipeline = physics.getPipeline();
+            pipeline.resetVelocity(sub);
+            attachFreezeConstraint(sub, pipeline);
+        }
+    }
+
+    @Nullable
+    private BlockPos findFreeAnchorPos(BlockPos currentAnchor) {
+        int minY = level.getMinBuildHeight() + 1;
+        for (int y = currentAnchor.getY() - 1; y >= minY; y--) {
+            BlockPos candidate = new BlockPos(currentAnchor.getX(), y, currentAnchor.getZ());
+            if (level.getBlockState(candidate).isAir()) {
+                return candidate;
             }
         }
+        int maxY = level.getMaxBuildHeight() - 2;
+        for (int y = currentAnchor.getY() + 1; y <= maxY; y++) {
+            BlockPos candidate = new BlockPos(currentAnchor.getX(), y, currentAnchor.getZ());
+            if (level.getBlockState(candidate).isAir()) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -279,7 +330,8 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
                     for (int lz = 0; lz < 16; lz++) {
                         int wz = baseZ + lz;
                         for (int lx = 0; lx < 16; lx++) {
-                            if (!section.getBlockState(lx, ly, lz).isAir()) {
+                            BlockState st = section.getBlockState(lx, ly, lz);
+                            if (!st.isAir() && !st.is(CutawayRegistries.PROXY_ANCHOR.get())) {
                                 int wx = baseX + lx;
                                 if (wx < minX) minX = wx;
                                 if (wy < minY) minY = wy;
@@ -332,7 +384,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
                         int wz = baseZ + lz;
                         for (int lx = 0; lx < 16; lx++) {
                             BlockState state = section.getBlockState(lx, ly, lz);
-                            if (!state.isAir()) {
+                            if (!state.isAir() && !state.is(CutawayRegistries.PROXY_ANCHOR.get())) {
                                 int wx = baseX + lx;
                                 cursor.set(wx, wy, wz);
                                 out.put(
@@ -359,6 +411,14 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         float yaw = (float) Math.toDegrees(euler.y);
         float pitch = (float) Math.toDegrees(euler.x);
         float roll = (float) Math.toDegrees(euler.z);
+        if (proxyHostIds.contains(sublevelId)) {
+            BlockPos center = sub.getPlot().getCenterBlock();
+            Vector3d originWorld = pose.transformPosition(
+                new Vector3d(center.getX() + 0.5, center.getY() + 0.5, center.getZ() + 0.5),
+                new Vector3d()
+            );
+            return new SublevelPose(originWorld.x, originWorld.y, originWorld.z, yaw, pitch, roll);
+        }
         return new SublevelPose(pose.position().x, pose.position().y, pose.position().z, yaw, pitch, roll);
     }
 
@@ -373,7 +433,20 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         }
 
         Quaterniond q = toQuaternion(pose);
-        sub.logicalPose().position().set(pose.x(), pose.y(), pose.z());
+        if (proxyHostIds.contains(sublevelId)) {
+            BlockPos center = sub.getPlot().getCenterBlock();
+            Vector3dc rot = sub.logicalPose().rotationPoint();
+            Vector3d centerToRot = new Vector3d(
+                rot.x() - (center.getX() + 0.5),
+                rot.y() - (center.getY() + 0.5),
+                rot.z() - (center.getZ() + 0.5)
+            );
+            Vector3d worldPosForRot = new Vector3d(pose.x(), pose.y(), pose.z())
+                .add(q.transform(centerToRot, new Vector3d()));
+            sub.logicalPose().position().set(worldPosForRot);
+        } else {
+            sub.logicalPose().position().set(pose.x(), pose.y(), pose.z());
+        }
         sub.logicalPose().orientation().set(q);
         sub.updateBoundingBox();
 
@@ -405,27 +478,56 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         proxyHostIds.add(proxyId);
         SableGuardRegistry.setSplittingSuppressed(proxyId, true);
 
-        // Initialize the center plot chunk and seed a non-colliding ProxyBlock so plot.getBoundingBox()
-        // is immediately finite (never BoundingBox3i.EMPTY, which triggers Sable's extreme-Y purge).
+        // Initialize the center plot chunk and place a permanent invisible ProxyAnchorBlock so Sable's
+        // mass tracker stays valid (non-zero mass & finite centerOfMass) while all ProxyBlocks remain
+        // zero-mass pass-through blocks.
         ServerLevelPlot plot = serverSub.getPlot();
         plot.newEmptyChunk(plot.getCenterChunk());
         BlockPos center = plot.getCenterBlock();
+        BlockPos anchorPos = new BlockPos(
+            center.getX(),
+            Math.max(level.getMinBuildHeight() + 2, center.getY() + DEFAULT_PROXY_ANCHOR_OFFSET_Y),
+            center.getZ()
+        );
         SilentRemovalGuard.runInternalProxySync(() -> {
             level.setBlock(
-                center,
-                CutawayRegistries.PROXY_BLOCK.get().defaultBlockState(),
+                anchorPos,
+                CutawayRegistries.PROXY_ANCHOR.get().defaultBlockState(),
                 Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS
             );
         });
-        pendingProxySeeds.put(proxyId, center.immutable());
+        proxyAnchorPositions.put(proxyId, anchorPos.immutable());
 
-        // Align rotationPoint with plot center so local (0,0,0) renders cleanly at levelPose.position().
-        serverSub.logicalPose().rotationPoint().set(center.getX(), center.getY(), center.getZ());
-        serverSub.logicalPose().position().set(levelPose.x(), levelPose.y(), levelPose.z());
-        serverSub.logicalPose().orientation().set(toQuaternion(levelPose));
         plot.updateBoundingBox();
+        if (serverSub.getMassTracker().isInvalid()) {
+            serverSub.buildMassTracker();
+            serverSub.updateMergedMassData(1.0f);
+        }
+
+        // Align rotationPoint with the anchor's centerOfMass and offset world position so local (0,0,0)
+        // renders cleanly at levelPose.
+        Vector3dc com = serverSub.getMassTracker().getCenterOfMass();
+        double rotX = com != null ? com.x() : anchorPos.getX() + 0.5;
+        double rotY = com != null ? com.y() : anchorPos.getY() + 0.5;
+        double rotZ = com != null ? com.z() : anchorPos.getZ() + 0.5;
+
+        Quaterniond orientation = toQuaternion(levelPose);
+        Vector3d centerToCoM = new Vector3d(
+            rotX - (center.getX() + 0.5),
+            rotY - (center.getY() + 0.5),
+            rotZ - (center.getZ() + 0.5)
+        );
+        Vector3d worldPosForCoM = new Vector3d(levelPose.x(), levelPose.y(), levelPose.z())
+            .add(orientation.transform(centerToCoM, new Vector3d()));
+
+        serverSub.logicalPose().rotationPoint().set(rotX, rotY, rotZ);
+        serverSub.logicalPose().position().set(worldPosForCoM);
+        serverSub.logicalPose().orientation().set(orientation);
         serverSub.updateBoundingBox();
         serverSub.updateLastPose();
+        // Seed lastNetworkedPose/stopped so Sable doesn't emit a UDP movement packet before TCP StartTracking arrives
+        serverSub.lastNetworkedPose().set(serverSub.logicalPose());
+        serverSub.setLastNetworkedStopped(true);
 
         SubLevelPhysicsSystem physics = c.physicsSystem();
         if (physics != null) {
@@ -444,7 +546,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     public void removeProxyHostSublevel(UUID proxyHostId) {
         releaseFreezeConstraint(proxyHostId);
         proxyHostIds.remove(proxyHostId);
-        pendingProxySeeds.remove(proxyHostId);
+        proxyAnchorPositions.remove(proxyHostId);
         SableGuardRegistry.setSplittingSuppressed(proxyHostId, false);
 
         ServerSubLevelContainer c = container();
@@ -540,6 +642,9 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         if (sub == null || sub.isRemoved()) return BlockData.AIR;
         BlockPos plotPos = toPlotPos(sublevelId, localPos);
         BlockState state = level.getBlockState(plotPos);
+        if (state.is(CutawayRegistries.PROXY_ANCHOR.get())) {
+            return BlockData.AIR;
+        }
         return toBlockData(plotPos, state);
     }
 
@@ -554,6 +659,16 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         BlockState targetState = (data == null || data.air())
             ? Blocks.AIR.defaultBlockState()
             : (isProxyHost ? CutawayRegistries.PROXY_BLOCK.get().defaultBlockState() : fromBlockData(data));
+
+        if (isProxyHost) {
+            if (targetState.isAir()) {
+                if (isProxyAnchorPos(sublevelId, plotPos)) {
+                    return;
+                }
+            } else {
+                relocateProxyAnchorIfNeeded(sublevelId, plotPos);
+            }
+        }
 
         SilentRemovalGuard.runSilent(() -> {
             if (targetState.isAir()) {
