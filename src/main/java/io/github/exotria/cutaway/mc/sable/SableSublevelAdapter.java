@@ -1,12 +1,18 @@
 package io.github.exotria.cutaway.mc.sable;
 
+import dev.ryanhcode.sable.Sable;
+import dev.ryanhcode.sable.api.physics.PhysicsPipeline;
+import dev.ryanhcode.sable.api.physics.constraint.FixedConstraintConfiguration;
+import dev.ryanhcode.sable.api.physics.constraint.FixedConstraintHandle;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.ticket.SubLevelLoadingTicketType;
-import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
+import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.sublevel.plot.PlotChunkHolder;
+import dev.ryanhcode.sable.sublevel.plot.ServerLevelPlot;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import io.github.exotria.cutaway.core.adapter.BlockData;
@@ -15,6 +21,7 @@ import io.github.exotria.cutaway.core.adapter.SublevelPose;
 import io.github.exotria.cutaway.core.math.IntBounds;
 import io.github.exotria.cutaway.core.math.IntVec3;
 import io.github.exotria.cutaway.mc.CutawayMod;
+import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.CutawayTags;
 import io.github.exotria.cutaway.mc.SilentRemovalGuard;
 import net.minecraft.core.BlockPos;
@@ -24,11 +31,15 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Unit;
 import net.minecraft.world.Container;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
@@ -38,12 +49,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Real Sable 2.0.7 implementation of {@link ISublevelAdapter}.
- * Uses Sable's {@link ServerSubLevelContainer}, {@link SubLevelPhysicsSystem}, and native
- * {@link SubLevelLoadingTicketType} loading tickets.
+ *
+ * <p>Coordinate contract:
+ * <ul>
+ *   <li>All {@link IntVec3} / {@link IntBounds} coordinates exposed through {@link ISublevelAdapter}
+ *       are in <b>sublevel-local space</b> relative to {@code sub.getPlot().getCenterBlock()}
+ *       (matching Sable's {@code EmbeddedPlotLevelAccessor}).</li>
+ *   <li>All reads/writes against {@link ServerLevel} translate local coordinates to that
+ *       sub-level's plot coordinates ({@link #toPlotPos(UUID, IntVec3)}) and allocate plot chunks
+ *       on demand.</li>
+ *   <li>Physics freezing locks sub-levels via Sable's native world {@link FixedConstraintConfiguration}
+ *       so live rigid bodies are NEVER removed from Rapier out from under Sable.</li>
+ * </ul>
  */
 public final class SableSublevelAdapter implements ISublevelAdapter {
 
@@ -54,6 +77,9 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         );
 
     private final ServerLevel level;
+    private final Map<UUID, FixedConstraintHandle> frozenConstraints = new ConcurrentHashMap<>();
+    private final Set<UUID> proxyHostIds = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, BlockPos> pendingProxySeeds = new ConcurrentHashMap<>();
 
     public SableSublevelAdapter(ServerLevel level) {
         this.level = level;
@@ -74,17 +100,149 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
 
     @Nullable
     public ServerSubLevel findSubLevelContaining(BlockPos pos) {
+        SubLevelAccess access = Sable.HELPER.getContaining(level, pos);
+        if (access instanceof ServerSubLevel serverSub && !serverSub.isRemoved()) {
+            return serverSub;
+        }
         ServerSubLevelContainer c = container();
         if (c == null) return null;
+        ChunkPos cp = new ChunkPos(pos);
         for (ServerSubLevel sub : c.getAllSubLevels()) {
-            BoundingBox3ic box = sub.getPlot().getBoundingBox();
-            if (pos.getX() >= box.minX() && pos.getX() <= box.maxX()
-                && pos.getY() >= box.minY() && pos.getY() <= box.maxY()
-                && pos.getZ() >= box.minZ() && pos.getZ() <= box.maxZ()) {
+            if (!sub.isRemoved() && sub.getPlot().contains(cp)) {
                 return sub;
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the immutable plot-space origin block ({@code plot.getCenterBlock()}) for the given
+     * sub-level, or {@link BlockPos#ZERO} if the sub-level is unavailable.
+     */
+    public BlockPos getSublevelOrigin(UUID sublevelId) {
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        return sub != null ? sub.getPlot().getCenterBlock() : BlockPos.ZERO;
+    }
+
+    /**
+     * Converts a sublevel-local coordinate into its embedded Sable plot {@link BlockPos}.
+     */
+    public BlockPos toPlotPos(UUID sublevelId, IntVec3 localPos) {
+        BlockPos origin = getSublevelOrigin(sublevelId);
+        return origin.offset(localPos.x(), localPos.y(), localPos.z());
+    }
+
+    /**
+     * Converts an embedded Sable plot {@link BlockPos} into a sublevel-local {@link IntVec3}.
+     */
+    public IntVec3 toLocalPos(UUID sublevelId, BlockPos plotPos) {
+        BlockPos origin = getSublevelOrigin(sublevelId);
+        return new IntVec3(
+            plotPos.getX() - origin.getX(),
+            plotPos.getY() - origin.getY(),
+            plotPos.getZ() - origin.getZ()
+        );
+    }
+
+    /**
+     * Converts sublevel-local bounds into embedded Sable plot bounds.
+     */
+    public IntBounds toPlotBounds(UUID sublevelId, IntBounds localBounds) {
+        BlockPos origin = getSublevelOrigin(sublevelId);
+        return localBounds.translate(new IntVec3(origin.getX(), origin.getY(), origin.getZ()));
+    }
+
+    /**
+     * Transforms a sublevel-local block center into Overworld world coordinates for client overlays
+     * and collision helpers.
+     */
+    public Vec3 toWorldPos(UUID sublevelId, double localX, double localY, double localZ) {
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null) {
+            return new Vec3(localX, localY, localZ);
+        }
+        BlockPos origin = sub.getPlot().getCenterBlock();
+        Vector3d world = sub.logicalPose().transformPosition(
+            new Vector3d(origin.getX() + localX, origin.getY() + localY, origin.getZ() + localZ),
+            new Vector3d()
+        );
+        return new Vec3(world.x, world.y, world.z);
+    }
+
+    public BlockPos toWorldBlockPos(UUID sublevelId, IntVec3 localPos) {
+        Vec3 world = toWorldPos(sublevelId, localPos.x() + 0.5, localPos.y() + 0.5, localPos.z() + 0.5);
+        return BlockPos.containing(world.x, world.y, world.z);
+    }
+
+    public BlockPos plotPosToWorldBlockPos(UUID sublevelId, BlockPos plotPos) {
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null) {
+            return plotPos;
+        }
+        Vector3d world = sub.logicalPose().transformPosition(
+            new Vector3d(plotPos.getX() + 0.5, plotPos.getY() + 0.5, plotPos.getZ() + 0.5),
+            new Vector3d()
+        );
+        return BlockPos.containing(world.x, world.y, world.z);
+    }
+
+    public IntBounds toWorldBounds(UUID sublevelId, IntBounds localBounds) {
+        BlockPos minW = toWorldBlockPos(sublevelId, localBounds.min());
+        BlockPos maxW = toWorldBlockPos(sublevelId, localBounds.max());
+        return new IntBounds(
+            new IntVec3(
+                Math.min(minW.getX(), maxW.getX()),
+                Math.min(minW.getY(), maxW.getY()),
+                Math.min(minW.getZ(), maxW.getZ())
+            ),
+            new IntVec3(
+                Math.max(minW.getX(), maxW.getX()),
+                Math.max(minW.getY(), maxW.getY()),
+                Math.max(minW.getZ(), maxW.getZ())
+            )
+        );
+    }
+
+    /**
+     * Ensures the plot chunk containing {@code plotPos} (and immediate neighbor margin) is allocated
+     * inside {@code sub}'s {@link ServerLevelPlot} before writing blocks.
+     */
+    public void ensurePlotChunkLoaded(ServerSubLevel sub, BlockPos plotPos) {
+        ServerLevelPlot plot = sub.getPlot();
+        ChunkPos globalChunk = new ChunkPos(plotPos);
+        if (!plot.contains(globalChunk)) {
+            return;
+        }
+        ChunkPos localChunk = plot.toLocal(globalChunk);
+        if (plot.getChunk(localChunk) == null) {
+            plot.newEmptyChunk(globalChunk);
+        }
+        plot.expandIfNecessary(plotPos);
+    }
+
+    /**
+     * Removes the temporary initial seed {@code ProxyBlock} placed at a proxy host's plot center
+     * once at least one real proxy block has been placed elsewhere in the plot.
+     */
+    public void consumeUnusedProxySeedIfNeeded(UUID proxyHostId, Set<BlockPos> writtenNonAirPlotPositions) {
+        if (writtenNonAirPlotPositions.isEmpty()) {
+            return;
+        }
+        BlockPos seedPos = pendingProxySeeds.remove(proxyHostId);
+        if (seedPos == null) {
+            return;
+        }
+        if (!writtenNonAirPlotPositions.contains(seedPos)) {
+            SilentRemovalGuard.runInternalProxySync(() -> {
+                level.removeBlockEntity(seedPos);
+                level.setBlock(seedPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
+            });
+            ServerSubLevel sub = getSubLevel(proxyHostId);
+            if (sub != null) {
+                sub.getPlot().updateBoundingBox();
+                sub.updateBoundingBox();
+            }
+        }
     }
 
     @Override
@@ -96,31 +254,93 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     @Override
     public Optional<IntBounds> getLocalBounds(UUID sublevelId) {
         ServerSubLevel sub = getSubLevel(sublevelId);
-        if (sub == null) return Optional.empty();
-        BoundingBox3ic box = sub.getPlot().getBoundingBox();
-        if (box.minX() > box.maxX() || box.minY() > box.maxY() || box.minZ() > box.maxZ()) {
+        if (sub == null || sub.isRemoved()) return Optional.empty();
+        ServerLevelPlot plot = sub.getPlot();
+        BlockPos origin = plot.getCenterBlock();
+
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        boolean found = false;
+
+        int minBuildY = level.getMinBuildHeight();
+        for (PlotChunkHolder holder : plot.getLoadedChunks()) {
+            LevelChunk chunk = holder.getChunk();
+            if (chunk == null) continue;
+            ChunkPos cp = chunk.getPos();
+            int baseX = cp.getMinBlockX();
+            int baseZ = cp.getMinBlockZ();
+            LevelChunkSection[] sections = chunk.getSections();
+            for (int secIdx = 0; secIdx < sections.length; secIdx++) {
+                LevelChunkSection section = sections[secIdx];
+                if (section == null || section.hasOnlyAir()) continue;
+                int baseY = minBuildY + (secIdx << 4);
+                for (int ly = 0; ly < 16; ly++) {
+                    int wy = baseY + ly;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int wz = baseZ + lz;
+                        for (int lx = 0; lx < 16; lx++) {
+                            if (!section.getBlockState(lx, ly, lz).isAir()) {
+                                int wx = baseX + lx;
+                                if (wx < minX) minX = wx;
+                                if (wy < minY) minY = wy;
+                                if (wz < minZ) minZ = wz;
+                                if (wx > maxX) maxX = wx;
+                                if (wy > maxY) maxY = wy;
+                                if (wz > maxZ) maxZ = wz;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!found) {
             return Optional.empty();
         }
         return Optional.of(new IntBounds(
-            new IntVec3(box.minX(), box.minY(), box.minZ()),
-            new IntVec3(box.maxX(), box.maxY(), box.maxZ())
+            new IntVec3(minX - origin.getX(), minY - origin.getY(), minZ - origin.getZ()),
+            new IntVec3(maxX - origin.getX(), maxY - origin.getY(), maxZ - origin.getZ())
         ));
     }
 
     @Override
     public Map<IntVec3, BlockData> snapshotNonAirBlocks(UUID sublevelId) {
-        Optional<IntBounds> boundsOpt = getLocalBounds(sublevelId);
-        if (boundsOpt.isEmpty()) return Map.of();
-        IntBounds b = boundsOpt.get();
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null || sub.isRemoved()) return Map.of();
+        ServerLevelPlot plot = sub.getPlot();
+        BlockPos origin = plot.getCenterBlock();
+
         Map<IntVec3, BlockData> out = new LinkedHashMap<>();
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        for (int x = b.min().x(); x <= b.max().x(); x++) {
-            for (int y = b.min().y(); y <= b.max().y(); y++) {
-                for (int z = b.min().z(); z <= b.max().z(); z++) {
-                    cursor.set(x, y, z);
-                    BlockState state = level.getBlockState(cursor);
-                    if (!state.isAir()) {
-                        out.put(new IntVec3(x, y, z), toBlockData(cursor, state));
+        int minBuildY = level.getMinBuildHeight();
+
+        for (PlotChunkHolder holder : plot.getLoadedChunks()) {
+            LevelChunk chunk = holder.getChunk();
+            if (chunk == null) continue;
+            ChunkPos cp = chunk.getPos();
+            int baseX = cp.getMinBlockX();
+            int baseZ = cp.getMinBlockZ();
+            LevelChunkSection[] sections = chunk.getSections();
+            for (int secIdx = 0; secIdx < sections.length; secIdx++) {
+                LevelChunkSection section = sections[secIdx];
+                if (section == null || section.hasOnlyAir()) continue;
+                int baseY = minBuildY + (secIdx << 4);
+                for (int ly = 0; ly < 16; ly++) {
+                    int wy = baseY + ly;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int wz = baseZ + lz;
+                        for (int lx = 0; lx < 16; lx++) {
+                            BlockState state = section.getBlockState(lx, ly, lz);
+                            if (!state.isAir()) {
+                                int wx = baseX + lx;
+                                cursor.set(wx, wy, wz);
+                                out.put(
+                                    new IntVec3(wx - origin.getX(), wy - origin.getY(), wz - origin.getZ()),
+                                    toBlockData(cursor, state)
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -145,13 +365,26 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     @Override
     public void setPose(UUID sublevelId, SublevelPose pose) {
         ServerSubLevel sub = getSubLevel(sublevelId);
-        if (sub == null) return;
-        Pose3d target = toSablePose(pose);
-        sub.logicalPose().set(target);
+        if (sub == null || sub.isRemoved()) return;
+
+        boolean wasFrozen = frozenConstraints.containsKey(sublevelId);
+        if (wasFrozen) {
+            releaseFreezeConstraint(sublevelId);
+        }
+
+        Quaterniond q = toQuaternion(pose);
+        sub.logicalPose().position().set(pose.x(), pose.y(), pose.z());
+        sub.logicalPose().orientation().set(q);
         sub.updateBoundingBox();
+
         SubLevelPhysicsSystem physics = SubLevelPhysicsSystem.get(level);
         if (physics != null) {
-            physics.getPipeline().teleport(sub, target.position(), target.orientation());
+            PhysicsPipeline pipeline = physics.getPipeline();
+            pipeline.teleport(sub, sub.logicalPose().position(), sub.logicalPose().orientation());
+            if (wasFrozen) {
+                pipeline.resetVelocity(sub);
+                attachFreezeConstraint(sub, pipeline);
+            }
         }
     }
 
@@ -161,23 +394,61 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         if (c == null) {
             throw new IllegalStateException("Sable ServerSubLevelContainer not available in level " + level.dimension().location());
         }
-        Pose3d pose = toSablePose(levelPose);
-        SubLevel created = c.allocateNewSubLevel(pose);
+        Pose3d initialPose = toSablePose(levelPose, new Vector3d());
+        SubLevel created = c.allocateNewSubLevel(initialPose);
         if (!(created instanceof ServerSubLevel serverSub)) {
             throw new IllegalStateException("Allocated sub-level is not a ServerSubLevel");
         }
+
+        UUID proxyId = serverSub.getUniqueId();
         serverSub.setName(debugName);
-        SableGuardRegistry.setSplittingSuppressed(serverSub.getUniqueId(), true);
-        // Remove proxy host from Rapier physics pipeline so it stays completely static and non-colliding
-        c.physicsSystem().getPipeline().remove(serverSub);
-        return serverSub.getUniqueId();
+        proxyHostIds.add(proxyId);
+        SableGuardRegistry.setSplittingSuppressed(proxyId, true);
+
+        // Initialize the center plot chunk and seed a non-colliding ProxyBlock so plot.getBoundingBox()
+        // is immediately finite (never BoundingBox3i.EMPTY, which triggers Sable's extreme-Y purge).
+        ServerLevelPlot plot = serverSub.getPlot();
+        plot.newEmptyChunk(plot.getCenterChunk());
+        BlockPos center = plot.getCenterBlock();
+        SilentRemovalGuard.runInternalProxySync(() -> {
+            level.setBlock(
+                center,
+                CutawayRegistries.PROXY_BLOCK.get().defaultBlockState(),
+                Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS
+            );
+        });
+        pendingProxySeeds.put(proxyId, center.immutable());
+
+        // Align rotationPoint with plot center so local (0,0,0) renders cleanly at levelPose.position().
+        serverSub.logicalPose().rotationPoint().set(center.getX(), center.getY(), center.getZ());
+        serverSub.logicalPose().position().set(levelPose.x(), levelPose.y(), levelPose.z());
+        serverSub.logicalPose().orientation().set(toQuaternion(levelPose));
+        plot.updateBoundingBox();
+        serverSub.updateBoundingBox();
+        serverSub.updateLastPose();
+
+        SubLevelPhysicsSystem physics = c.physicsSystem();
+        if (physics != null) {
+            PhysicsPipeline pipeline = physics.getPipeline();
+            pipeline.teleport(serverSub, serverSub.logicalPose().position(), serverSub.logicalPose().orientation());
+            pipeline.resetVelocity(serverSub);
+            pipeline.onStatsChanged(serverSub);
+        }
+
+        // Freeze via native Sable world FixedConstraint (never remove the live rigid body from Rapier).
+        setPhysicsFrozen(proxyId, true);
+        return proxyId;
     }
 
     @Override
     public void removeProxyHostSublevel(UUID proxyHostId) {
+        releaseFreezeConstraint(proxyHostId);
+        proxyHostIds.remove(proxyHostId);
+        pendingProxySeeds.remove(proxyHostId);
+        SableGuardRegistry.setSplittingSuppressed(proxyHostId, false);
+
         ServerSubLevelContainer c = container();
         ServerSubLevel sub = getSubLevel(proxyHostId);
-        SableGuardRegistry.setSplittingSuppressed(proxyHostId, false);
         if (c != null && sub != null && !sub.isRemoved()) {
             c.removeSubLevel(sub, SubLevelRemovalReason.REMOVED);
         }
@@ -187,13 +458,49 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     public void setPhysicsFrozen(UUID sublevelId, boolean frozen) {
         ServerSubLevelContainer c = container();
         ServerSubLevel sub = getSubLevel(sublevelId);
-        if (c == null || sub == null) return;
+        if (c == null || sub == null || sub.isRemoved()) {
+            if (!frozen) {
+                releaseFreezeConstraint(sublevelId);
+            }
+            return;
+        }
         SubLevelPhysicsSystem physics = c.physicsSystem();
+        if (physics == null) return;
+        PhysicsPipeline pipeline = physics.getPipeline();
+
         if (frozen) {
-            physics.getPipeline().resetVelocity(sub);
-            physics.getPipeline().remove(sub);
+            FixedConstraintHandle existing = frozenConstraints.get(sublevelId);
+            if (existing != null && existing.isValid()) {
+                return;
+            }
+            pipeline.resetVelocity(sub);
+            attachFreezeConstraint(sub, pipeline);
         } else {
-            physics.getPipeline().add(sub, sub.logicalPose());
+            releaseFreezeConstraint(sublevelId);
+            pipeline.wakeUp(sub);
+        }
+    }
+
+    private void attachFreezeConstraint(ServerSubLevel sub, PhysicsPipeline pipeline) {
+        Pose3d pose = sub.logicalPose();
+        FixedConstraintHandle handle = pipeline.addConstraint(
+            null,
+            sub,
+            new FixedConstraintConfiguration(
+                new Vector3d(pose.position()),
+                new Vector3d(pose.rotationPoint()),
+                new Quaterniond(pose.orientation())
+            )
+        );
+        if (handle != null && handle.isValid()) {
+            frozenConstraints.put(sub.getUniqueId(), handle);
+        }
+    }
+
+    private void releaseFreezeConstraint(UUID sublevelId) {
+        FixedConstraintHandle handle = frozenConstraints.remove(sublevelId);
+        if (handle != null && handle.isValid()) {
+            handle.remove();
         }
     }
 
@@ -206,7 +513,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     public void acquireLoadingTickets(UUID sublevelId, IntBounds localBounds) {
         ServerSubLevelContainer c = container();
         ServerSubLevel sub = getSubLevel(sublevelId);
-        if (c != null && sub != null) {
+        if (c != null && sub != null && !sub.isRemoved()) {
             c.addForceLoadTicket(sub, CUTAWAY_ROOM_TICKET, Unit.INSTANCE);
         }
     }
@@ -215,7 +522,7 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     public void releaseLoadingTickets(UUID sublevelId) {
         ServerSubLevelContainer c = container();
         ServerSubLevel sub = getSubLevel(sublevelId);
-        if (c != null && sub != null) {
+        if (c != null && sub != null && !sub.isRemoved()) {
             c.removeForceLoadTicket(sub, CUTAWAY_ROOM_TICKET, Unit.INSTANCE);
         }
     }
@@ -224,71 +531,94 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
     public boolean areChunksLoaded(UUID sublevelId, IntBounds localBounds) {
         ServerSubLevel sub = getSubLevel(sublevelId);
         if (sub == null || sub.isRemoved()) return false;
-        int minCx = localBounds.min().x() >> 4;
-        int maxCx = localBounds.max().x() >> 4;
-        int minCz = localBounds.min().z() >> 4;
-        int maxCz = localBounds.max().z() >> 4;
-        for (int cx = minCx; cx <= maxCx; cx++) {
-            for (int cz = minCz; cz <= maxCz; cz++) {
-                if (!level.hasChunk(cx, cz)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return !sub.getPlot().getLoadedChunks().isEmpty();
     }
 
     @Override
     public BlockData getBlock(UUID sublevelId, IntVec3 localPos) {
-        BlockPos pos = toBlockPos(localPos);
-        BlockState state = level.getBlockState(pos);
-        return toBlockData(pos, state);
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null || sub.isRemoved()) return BlockData.AIR;
+        BlockPos plotPos = toPlotPos(sublevelId, localPos);
+        BlockState state = level.getBlockState(plotPos);
+        return toBlockData(plotPos, state);
     }
 
     @Override
     public void setBlockSilent(UUID sublevelId, IntVec3 localPos, BlockData data) {
-        BlockPos pos = toBlockPos(localPos);
-        BlockState targetState = fromBlockData(data);
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null || sub.isRemoved()) return;
+        BlockPos plotPos = toPlotPos(sublevelId, localPos);
+        ensurePlotChunkLoaded(sub, plotPos);
+
+        boolean isProxyHost = proxyHostIds.contains(sublevelId);
+        BlockState targetState = (data == null || data.air())
+            ? Blocks.AIR.defaultBlockState()
+            : (isProxyHost ? CutawayRegistries.PROXY_BLOCK.get().defaultBlockState() : fromBlockData(data));
+
         SilentRemovalGuard.runSilent(() -> {
             if (targetState.isAir()) {
-                level.removeBlockEntity(pos);
+                level.removeBlockEntity(plotPos);
             }
-            level.setBlock(pos, targetState, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
+            level.setBlock(plotPos, targetState, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_CLIENTS);
         });
     }
 
     @Override
     public void setBlockNormal(UUID sublevelId, IntVec3 localPos, BlockData data) {
-        BlockPos pos = toBlockPos(localPos);
-        level.setBlock(pos, fromBlockData(data), Block.UPDATE_ALL);
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null || sub.isRemoved()) return;
+        BlockPos plotPos = toPlotPos(sublevelId, localPos);
+        ensurePlotChunkLoaded(sub, plotPos);
+        level.setBlock(plotPos, fromBlockData(data), Block.UPDATE_ALL);
     }
 
     @Override
     public void triggerPostTransformSync(UUID sublevelId, Collection<IntVec3> touchedPositions) {
+        ServerSubLevel sub = getSubLevel(sublevelId);
+        if (sub == null || sub.isRemoved()) return;
         for (IntVec3 v : touchedPositions) {
-            BlockPos pos = toBlockPos(v);
-            BlockState st = level.getBlockState(pos);
-            level.sendBlockUpdated(pos, st, st, Block.UPDATE_CLIENTS);
+            BlockPos plotPos = toPlotPos(sublevelId, v);
+            BlockState st = level.getBlockState(plotPos);
+            level.sendBlockUpdated(plotPos, st, st, Block.UPDATE_CLIENTS);
         }
+        sub.getPlot().updateBoundingBox();
+        sub.updateBoundingBox();
     }
 
     @Override
     public List<UUID> getAttachedChildSublevels(UUID parentSublevelId) {
-        // Phase A Milestone 1: single-sublevel root; nested constraint-graph enumeration expands in M4.
         return List.of();
     }
 
     @Override
     public boolean isWorldBoundsObstructed(IntBounds worldBounds, UUID ignoreSublevelId) {
+        int minY = Math.max(level.getMinBuildHeight(), worldBounds.min().y());
+        int maxY = Math.min(level.getMaxBuildHeight() - 1, worldBounds.max().y());
+        if (minY > maxY) {
+            return false;
+        }
+        int minCx = worldBounds.min().x() >> 4;
+        int maxCx = worldBounds.max().x() >> 4;
+        int minCz = worldBounds.min().z() >> 4;
+        int maxCz = worldBounds.max().z() >> 4;
+
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        for (int x = worldBounds.min().x(); x <= worldBounds.max().x(); x++) {
-            for (int y = worldBounds.min().y(); y <= worldBounds.max().y(); y++) {
-                for (int z = worldBounds.min().z(); z <= worldBounds.max().z(); z++) {
-                    cursor.set(x, y, z);
-                    if (!level.isLoaded(cursor)) continue;
-                    BlockState state = level.getBlockState(cursor);
-                    if (!state.isAir() && !state.canBeReplaced()) {
-                        return true;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                if (!level.hasChunk(cx, cz)) continue;
+                int x0 = Math.max(worldBounds.min().x(), cx << 4);
+                int x1 = Math.min(worldBounds.max().x(), (cx << 4) + 15);
+                int z0 = Math.max(worldBounds.min().z(), cz << 4);
+                int z1 = Math.min(worldBounds.max().z(), (cz << 4) + 15);
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = minY; y <= maxY; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            cursor.set(x, y, z);
+                            BlockState state = level.getBlockState(cursor);
+                            if (!state.isAir() && !state.canBeReplaced()) {
+                                return true;
+                            }
+                        }
                     }
                 }
             }
@@ -358,16 +688,19 @@ public final class SableSublevelAdapter implements ISublevelAdapter {
         return new IntVec3(pos.getX(), pos.getY(), pos.getZ());
     }
 
-    private static Pose3d toSablePose(SublevelPose pose) {
-        Quaterniond q = new Quaterniond().rotationYXZ(
+    private static Quaterniond toQuaternion(SublevelPose pose) {
+        return new Quaterniond().rotationYXZ(
             Math.toRadians(pose.yawDegrees()),
             Math.toRadians(pose.pitchDegrees()),
             Math.toRadians(pose.rollDegrees())
         );
+    }
+
+    private static Pose3d toSablePose(SublevelPose pose, Vector3d rotationPoint) {
         return new Pose3d(
             new Vector3d(pose.x(), pose.y(), pose.z()),
-            q,
-            new Vector3d(),
+            toQuaternion(pose),
+            rotationPoint,
             new Vector3d(1.0, 1.0, 1.0)
         );
     }

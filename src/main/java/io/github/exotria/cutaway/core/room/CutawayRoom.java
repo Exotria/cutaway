@@ -169,16 +169,24 @@ public final class CutawayRoom {
             adapter.setSplittingSuppressed(subId, true);
             room.frozenSublevels.add(subId);
 
-            Optional<IntBounds> bOpt = adapter.getLocalBounds(subId);
-            if (bOpt.isEmpty()) continue;
-            IntBounds subBounds = bOpt.get();
+            boolean isRoot = subId.equals(rootTargetId);
+            IntBounds subBounds;
+            Map<IntVec3, BlockData> blocks;
+            if (isRoot) {
+                subBounds = rootBounds;
+                blocks = rootBlocks;
+            } else {
+                Optional<IntBounds> bOpt = adapter.getLocalBounds(subId);
+                if (bOpt.isEmpty()) continue;
+                subBounds = bOpt.get();
+                blocks = adapter.snapshotNonAirBlocks(subId);
+            }
             adapter.acquireLoadingTickets(subId, subBounds);
 
             CoordinateMapper mapper = CoordinateMapper.of(new IntVec3(clusterCursorX, 0, 0), initialMode);
             ProxyCluster cluster = new ProxyCluster(subId, mapper, subBounds);
             room.clusters.put(subId, cluster);
 
-            Map<IntVec3, BlockData> blocks = adapter.snapshotNonAirBlocks(subId);
             for (Map.Entry<IntVec3, BlockData> entry : blocks.entrySet()) {
                 IntVec3 proxyPos = mapper.toProxy(entry.getKey());
                 room.pendingOpenQueue.addLast(new ProxyWrite(proxyPos, subId, entry.getKey(), entry.getValue()));
@@ -438,27 +446,33 @@ public final class CutawayRoom {
             ));
         }
 
-        // Re-project cluster blocks instantaneously using silent batched writes
+        // Re-project cluster blocks instantaneously using silent batched writes.
+        // Write new positions BEFORE clearing displaced old positions so the Sable proxy plot
+        // never transiently drops to 0 blocks (which triggers ServerSubLevel.onPlotBoundsChanged removal).
         CoordinateMapper oldMapper = cluster.mapper();
         Map<IntVec3, BlockData> realBlocks = adapter.snapshotNonAirBlocks(cluster.targetSublevelId());
         List<ProxyWrite> cleared = new ArrayList<>(realBlocks.size());
         List<ProxyWrite> written = new ArrayList<>(realBlocks.size());
         List<IntVec3> touched = new ArrayList<>(realBlocks.size() * 2);
-
-        for (IntVec3 realPos : realBlocks.keySet()) {
-            IntVec3 oldProxy = oldMapper.toProxy(realPos);
-            adapter.setBlockSilent(proxyHostSublevelId, oldProxy, BlockData.AIR);
-            cleared.add(new ProxyWrite(oldProxy, cluster.targetSublevelId(), realPos, BlockData.AIR));
-            touched.add(oldProxy);
-        }
+        Set<IntVec3> newProxyCoords = new LinkedHashSet<>(realBlocks.size());
 
         cluster.setMapper(newMapper);
 
         for (Map.Entry<IntVec3, BlockData> entry : realBlocks.entrySet()) {
             IntVec3 newProxy = newMapper.toProxy(entry.getKey());
+            newProxyCoords.add(newProxy);
             adapter.setBlockSilent(proxyHostSublevelId, newProxy, entry.getValue());
             written.add(new ProxyWrite(newProxy, cluster.targetSublevelId(), entry.getKey(), entry.getValue()));
             touched.add(newProxy);
+        }
+
+        for (IntVec3 realPos : realBlocks.keySet()) {
+            IntVec3 oldProxy = oldMapper.toProxy(realPos);
+            if (!newProxyCoords.contains(oldProxy)) {
+                adapter.setBlockSilent(proxyHostSublevelId, oldProxy, BlockData.AIR);
+                cleared.add(new ProxyWrite(oldProxy, cluster.targetSublevelId(), realPos, BlockData.AIR));
+                touched.add(oldProxy);
+            }
         }
 
         adapter.triggerPostTransformSync(proxyHostSublevelId, touched);
