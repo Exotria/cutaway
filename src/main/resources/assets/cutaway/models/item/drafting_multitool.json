@@ -2,5 +2,12 @@
   "parent": "minecraft:item/handheld",
   "textures": {
     "layer0": "cutaway:item/drafting_multitool"
-  }
+  },
+  "overrides": [
+    { "predicate": { "cutaway:mode": 0.00 }, "model": "cutaway:item/drafting_multitool_console" },
+    { "predicate": { "cutaway:mode": 0.15 }, "model": "cutaway:item/drafting_multitool_project" },
+    { "predicate": { "cutaway:mode": 0.35 }, "model": "cutaway:item/drafting_multitool_seam" },
+    { "predicate": { "cutaway:mode": 0.55 }, "model": "cutaway:item/drafting_multitool_select" },
+    { "predicate": { "cutaway:mode": 0.75 }, "model": "cutaway:item/drafting_multitool_transform" }
+  ]
 }

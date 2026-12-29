@@ -253,6 +253,10 @@ public final class CutawayRoom {
         lockManager.releaseForActor(playerUuid);
     }
 
+    public boolean hasPlayer(UUID playerUuid) {
+        return players.containsKey(playerUuid);
+    }
+
     public Collection<PlayerRoomState> players() {
         return Collections.unmodifiableCollection(players.values());
     }
@@ -361,16 +365,46 @@ public final class CutawayRoom {
      * (auto-nudging the ProxyView first, or aborting cleanly if boxed in).
      */
     public SeamChangeResult widenSeam(Axis3D axis, int cutIndex, int delta, long currentTick, ISublevelAdapter adapter) {
+        return widenSeam(axis, cutIndex, delta, false, currentTick, adapter);
+    }
+
+    public SeamChangeResult widenSeam(
+        Axis3D axis,
+        int cutIndex,
+        int delta,
+        boolean pushNegativeSide,
+        long currentTick,
+        ISublevelAdapter adapter
+    ) {
         if (!isEditable()) {
             return new SeamChangeResult(false, "Room is not active.", TerrainClearanceSolver.Status.BLOCKED, IntVec3.ZERO, List.of(), List.of());
         }
         touchActivity(currentTick);
         ProxyCluster cluster = rootCluster();
         CoordinateMapper candidate = cluster.mapper().widenSeam(axis, cutIndex, delta);
+        if (pushNegativeSide) {
+            IntVec3 o = candidate.proxyOrigin();
+            candidate = candidate.withProxyOrigin(new IntVec3(
+                axis == Axis3D.X ? o.x() - delta : o.x(),
+                axis == Axis3D.Y ? o.y() - delta : o.y(),
+                axis == Axis3D.Z ? o.z() - delta : o.z()
+            ));
+        }
         return applyMapperChange(cluster, candidate, adapter, "Widened seam on " + axis + " at " + cutIndex);
     }
 
     public SeamChangeResult reduceSeam(Axis3D axis, int cutIndex, int delta, long currentTick, ISublevelAdapter adapter) {
+        return reduceSeam(axis, cutIndex, delta, false, currentTick, adapter);
+    }
+
+    public SeamChangeResult reduceSeam(
+        Axis3D axis,
+        int cutIndex,
+        int delta,
+        boolean pullNegativeSide,
+        long currentTick,
+        ISublevelAdapter adapter
+    ) {
         if (!isEditable()) {
             return new SeamChangeResult(false, "Room is not active.", TerrainClearanceSolver.Status.BLOCKED, IntVec3.ZERO, List.of(), List.of());
         }
@@ -380,7 +414,16 @@ public final class CutawayRoom {
         if (candidateOpt.isEmpty()) {
             return new SeamChangeResult(false, "No open seam to reduce.", TerrainClearanceSolver.Status.CLEAR, IntVec3.ZERO, List.of(), List.of());
         }
-        return applyMapperChange(cluster, candidateOpt.get(), adapter, "Reduced seam on " + axis + " at " + cutIndex);
+        CoordinateMapper candidate = candidateOpt.get();
+        if (pullNegativeSide) {
+            IntVec3 o = candidate.proxyOrigin();
+            candidate = candidate.withProxyOrigin(new IntVec3(
+                axis == Axis3D.X ? o.x() + delta : o.x(),
+                axis == Axis3D.Y ? o.y() + delta : o.y(),
+                axis == Axis3D.Z ? o.z() + delta : o.z()
+            ));
+        }
+        return applyMapperChange(cluster, candidate, adapter, "Reduced seam on " + axis + " at " + cutIndex);
     }
 
     public SeamChangeResult switchViewMode(ViewMode mode, long currentTick, ISublevelAdapter adapter) {
@@ -399,7 +442,7 @@ public final class CutawayRoom {
         }
         touchActivity(currentTick);
         ProxyCluster cluster = rootCluster();
-        return applyMapperChange(cluster, cluster.mapper().resetAllSeams(), adapter, "Reset all seams.");
+        return applyMapperChange(cluster, cluster.mapper().resetAllSeams().withProxyOrigin(IntVec3.ZERO), adapter, "Reset all seams.");
     }
 
     private SeamChangeResult applyMapperChange(

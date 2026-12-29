@@ -35,6 +35,7 @@ public final class ClientOverlayState {
     private static final List<ActivePing> ACTIVE_PINGS = new ArrayList<>();
     private static final List<ActiveFlash> ACTIVE_FLASHES = new ArrayList<>();
     private static volatile RoomSnapshotPayload latestSnapshot = RoomSnapshotPayload.empty(false);
+    private static volatile List<io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload.RoomBeacon> roomBeacons = List.of();
     private static volatile io.github.exotria.cutaway.mc.network.SchematicOverlayPayload schematicOverlay =
         io.github.exotria.cutaway.mc.network.SchematicOverlayPayload.cleared();
     @Nullable
@@ -44,6 +45,14 @@ public final class ClientOverlayState {
 
     public static RoomSnapshotPayload latestSnapshot() {
         return latestSnapshot;
+    }
+
+    public static List<io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload.RoomBeacon> roomBeacons() {
+        return roomBeacons;
+    }
+
+    public static void applyRoomBeacons(io.github.exotria.cutaway.mc.network.ActiveRoomsBeaconPayload payload) {
+        roomBeacons = payload == null ? List.of() : List.copyOf(payload.rooms());
     }
 
     public static io.github.exotria.cutaway.mc.network.SchematicOverlayPayload schematicOverlay() {
@@ -162,6 +171,7 @@ public final class ClientOverlayState {
         ACTIVE_PINGS.clear();
         ACTIVE_FLASHES.clear();
         hoveredTimelineRow = null;
+        roomBeacons = List.of();
         schematicOverlay = io.github.exotria.cutaway.mc.network.SchematicOverlayPayload.cleared();
         latestSnapshot = RoomSnapshotPayload.empty(false);
     }

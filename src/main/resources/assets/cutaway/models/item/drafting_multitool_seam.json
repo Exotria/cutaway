@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "layer0": "cutaway:item/drafting_multitool_seam"
+  }
+}

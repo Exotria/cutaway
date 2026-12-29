@@ -1,8 +1,0 @@
-{
-  "parent": "minecraft:block/cube_bottom_top",
-  "textures": {
-    "top": "cutaway:block/drafting_console_top",
-    "bottom": "cutaway:block/drafting_console_bottom",
-    "side": "cutaway:block/drafting_console_side"
-  }
-}

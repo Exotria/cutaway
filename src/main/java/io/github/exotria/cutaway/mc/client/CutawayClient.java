@@ -43,10 +43,20 @@ public final class CutawayClient {
         gameBus.addListener(CutawayClient::onMouseScroll);
         gameBus.addListener(CutawayWorldOverlayRenderer::onRenderLevelStage);
         gameBus.addListener(CutawayWorldOverlayRenderer::onRenderBlockHighlight);
+        gameBus.addListener(CutawayWorldOverlayRenderer::onRenderGui);
     }
 
     private static void onClientSetup(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent event) {
-        event.enqueueWork(io.github.exotria.cutaway.mc.compat.ponder.PonderCompat::register);
+        event.enqueueWork(() -> {
+            io.github.exotria.cutaway.mc.compat.ponder.PonderCompat.register();
+            net.minecraft.client.renderer.item.ItemProperties.register(
+                CutawayRegistries.DRAFTING_MULTITOOL.get(),
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                    io.github.exotria.cutaway.mc.CutawayMod.MOD_ID, "mode"
+                ),
+                (stack, level, entity, seed) -> DraftingMultitoolItem.getMode(stack).ordinal() * 0.2f
+            );
+        });
     }
 
     public static void openRadialWheel(MultitoolMode currentMode) {

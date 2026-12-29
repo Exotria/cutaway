@@ -3,6 +3,10 @@ package io.github.exotria.cutaway.mc.client.ui;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
+
+import java.util.List;
 
 /**
  * Decoupled Create-styled 2D Control Panel renderer (Design Doc Section 4).
@@ -11,9 +15,12 @@ import net.minecraft.client.gui.GuiGraphics;
  */
 public final class ControlPanelRenderer {
 
-    public static final int PANEL_WIDTH = 312;
-    public static final int PANEL_HEIGHT = 214;
+    public static final int PANEL_WIDTH = 420;
+    public static final int PANEL_HEIGHT = 218;
     public static final int TAB_HEIGHT = 20;
+    public static final int CONTROLS_WIDTH = 264;
+    public static final int HELP_X_OFFSET = 282;
+    public static final int HELP_WIDTH = 128;
 
     // Create-inspired riveted brass & blueprint-parchment palette
     private static final int BRASS_DARK = 0xFF5A3F1A;
@@ -23,13 +30,14 @@ public final class ControlPanelRenderer {
     private static final int BLUEPRINT_BG = 0xFF1A3552;
     private static final int BLUEPRINT_GRID = 0xFF234569;
     private static final int PARCHMENT_CARD = 0xFFEFE4C8;
+    private static final int PARCHMENT_HEADER = 0xFFE2D1A8;
     private static final int PARCHMENT_BORDER = 0xFFB89E6E;
     private static final int NIXIE_BG = 0xFF14110E;
     private static final int NIXIE_GLOW = 0xFFFF9A2E;
     private static final int TAB_INACTIVE = 0xFF8B6A2E;
     private static final int TAB_ACTIVE = 0xFFD9B258;
 
-    private static final String[] TAB_LABELS = { "View", "Tick & Diag", "Transform", "Timeline" };
+    public static final String[] TAB_LABELS = { "View", "Tick & Diag", "Transform", "Timeline" };
 
     private ControlPanelRenderer() {}
 
@@ -89,7 +97,7 @@ public final class ControlPanelRenderer {
         }
 
         // 4. Decorative Spinning Brass Cogwheel Accent (bottom-right of blueprint plate)
-        drawSpinningCog(g, innerR - 18, innerB - 18, 12, animTicks * 0.08f);
+        drawSpinningCog(g, left + CONTROLS_WIDTH - 2, innerB - 14, 10, animTicks * 0.08f);
 
         // 5. Persistent Nixie-Tube Header Readout
         int nixieL = left + 12;
@@ -104,7 +112,7 @@ public final class ControlPanelRenderer {
                 snapshot.roomState(), snapshot.viewModeLabel(),
                 snapshot.strideX(), snapshot.strideY(), snapshot.strideZ(),
                 snapshot.tickModeLabel())
-            : "NO ACTIVE CUTAWAY ROOM  [USE PROJECT MODE]";
+            : "NO ACTIVE CUTAWAY ROOM  [USE PROJECT MODE ON A CONTRAPTION]";
         g.drawString(font, nixieText, nixieL + 6, nixieT + 5, NIXIE_GLOW, false);
 
         // 6. Persistent Footer Brass Bar
@@ -115,8 +123,57 @@ public final class ControlPanelRenderer {
         g.fill(x - 1, y - 1, x + w + 1, y + h + 1, PARCHMENT_BORDER);
         g.fill(x, y, x + w, y + h, PARCHMENT_CARD);
         if (heading != null && !heading.isEmpty()) {
-            g.drawString(font, heading, x + 6, y + 4, 0xFF3A2812, false);
+            drawScaledString(g, font, heading, x + 5, y + 4, w - 10, 0xFF3A2812, 0.85f);
         }
+    }
+
+    /**
+     * Renders the right-hand hover explanation inspector card with a brass-framed parchment look
+     * and crisp word-wrapped documentation for whichever control or tab is hovered.
+     */
+    public static void drawInspectorCard(GuiGraphics g, Font font, int x, int y, int w, int h, String title, String body) {
+        g.fill(x - 1, y - 1, x + w + 1, y + h + 1, BRASS_DARK);
+        g.fill(x, y, x + w, y + h, PARCHMENT_CARD);
+        g.fill(x, y, x + w, y + 18, PARCHMENT_HEADER);
+        g.fill(x, y + 18, x + w, y + 19, PARCHMENT_BORDER);
+
+        drawScaledString(g, font, title == null ? "" : title, x + 5, y + 5, w - 10, 0xFF2B1B0A, 0.90f);
+
+        if (body != null && !body.isEmpty()) {
+            float scale = 0.82f;
+            int wrapWidth = Math.max(40, (int) ((w - 10) / scale));
+            List<FormattedCharSequence> lines = font.split(Component.literal(body), wrapWidth);
+            int maxLines = Math.max(1, (int) ((h - 26) / (10.0f * scale)));
+            g.pose().pushPose();
+            g.pose().translate(x + 5, y + 23, 0);
+            g.pose().scale(scale, scale, 1.0f);
+            for (int i = 0; i < Math.min(lines.size(), maxLines); i++) {
+                g.drawString(font, lines.get(i), 0, i * 10, 0xFF3A2812, false);
+            }
+            g.pose().popPose();
+        }
+    }
+
+    public static void drawScaledString(
+        GuiGraphics g,
+        Font font,
+        String text,
+        int x,
+        int y,
+        int maxWidth,
+        int color,
+        float baseScale
+    ) {
+        int rawW = font.width(text);
+        float scale = baseScale;
+        if (rawW * scale > maxWidth && rawW > 0) {
+            scale = Math.max(0.55f, (float) maxWidth / (float) rawW);
+        }
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(scale, scale, 1.0f);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
     }
 
     public static void drawToggleIndicator(GuiGraphics g, int x, int y, boolean enabled) {

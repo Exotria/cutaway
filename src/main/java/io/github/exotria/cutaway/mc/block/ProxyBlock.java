@@ -163,13 +163,21 @@ public class ProxyBlock extends Block implements EntityBlock {
         if (level.isClientSide) {
             return InteractionResult.SUCCESS;
         }
-        if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof ProxyBlockEntity proxyBe) {
+        if (level instanceof ServerLevel serverLevel
+            && player instanceof ServerPlayer serverPlayer
+            && level.getBlockEntity(pos) instanceof ProxyBlockEntity proxyBe) {
+            boolean newlyJoined = CutawayRoomManager.get(serverLevel)
+                .ensurePlayerJoined(serverPlayer, proxyBe.getTargetSublevelId());
             BlockPos realPos = proxyBe.getTargetLocalPos();
             BlockHitResult remappedHit = remapHitResult(hitResult, pos, realPos);
             CutawayRoomManager.get(serverLevel).recordForwardedTarget(player.getUUID(), pos, realPos);
             BlockState realState = serverLevel.getBlockState(realPos);
             if (!realState.isAir()) {
-                return realState.useWithoutItem(serverLevel, player, remappedHit);
+                InteractionResult res = realState.useWithoutItem(serverLevel, player, remappedHit);
+                return (res == InteractionResult.PASS && newlyJoined) ? InteractionResult.SUCCESS : res;
+            }
+            if (newlyJoined) {
+                return InteractionResult.SUCCESS;
             }
         }
         return InteractionResult.PASS;
@@ -185,8 +193,15 @@ public class ProxyBlock extends Block implements EntityBlock {
         @NotNull InteractionHand hand,
         @NotNull BlockHitResult hitResult
     ) {
+        // Let Cutaway's own tools go straight to Item#useOn without opening underlying containers
+        if (stack.is(io.github.exotria.cutaway.mc.CutawayRegistries.DRAFTING_MULTITOOL.get())
+            || stack.is(io.github.exotria.cutaway.mc.CutawayRegistries.RECURSIVE_HONEY_GLUE.get())) {
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+        }
         if (level.isClientSide) {
-            return ItemInteractionResult.SUCCESS;
+            return stack.getItem() instanceof BlockItem
+                ? ItemInteractionResult.CONSUME
+                : ItemInteractionResult.SUCCESS;
         }
         if (!(level instanceof ServerLevel serverLevel)
             || !(player instanceof ServerPlayer serverPlayer)
@@ -194,6 +209,7 @@ public class ProxyBlock extends Block implements EntityBlock {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
 
+        CutawayRoomManager.get(serverLevel).ensurePlayerJoined(serverPlayer, proxyBe.getTargetSublevelId());
         BlockPos realPos = proxyBe.getTargetLocalPos();
         BlockHitResult remappedHit = remapHitResult(hitResult, pos, realPos);
         CutawayRoomManager.get(serverLevel).recordForwardedTarget(player.getUUID(), pos, realPos);
@@ -206,12 +222,18 @@ public class ProxyBlock extends Block implements EntityBlock {
             return ItemInteractionResult.sidedSuccess(false);
         }
 
-        // 2. Forward non-sneaking right-click with item to real block interaction first (e.g. fuel/dye/GUI)
+        // 2. Forward non-sneaking right-click to real block interaction first (fuel/dye/GUI like Shulker Boxes & Chests)
         BlockState realState = serverLevel.getBlockState(realPos);
         if (!player.isShiftKeyDown() && !realState.isAir()) {
             ItemInteractionResult forwarded = realState.useItemOn(stack, serverLevel, player, hand, remappedHit);
             if (forwarded.consumesAction()) {
                 return forwarded;
+            }
+            if (forwarded == ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION) {
+                InteractionResult blockRes = realState.useWithoutItem(serverLevel, player, remappedHit);
+                if (blockRes.consumesAction()) {
+                    return ItemInteractionResult.sidedSuccess(false);
+                }
             }
         }
 
@@ -224,13 +246,12 @@ public class ProxyBlock extends Block implements EntityBlock {
                     Component.translatable("cutaway.message.occupied_across_seam"),
                     true
                 );
-                return ItemInteractionResult.FAIL;
+                // CONSUME (consumesAction=true) stops Vanilla from falling through to stack.useOn() and placing in the proxy seam!
+                return ItemInteractionResult.CONSUME;
             }
             BlockPlaceContext placeCtx = new BlockPlaceContext(serverLevel, player, hand, stack, remappedHit);
             InteractionResult placed = blockItem.place(placeCtx);
-            if (placed.consumesAction()) {
-                return ItemInteractionResult.sidedSuccess(false);
-            }
+            return placed.consumesAction() ? ItemInteractionResult.sidedSuccess(false) : ItemInteractionResult.CONSUME;
         }
 
         return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
