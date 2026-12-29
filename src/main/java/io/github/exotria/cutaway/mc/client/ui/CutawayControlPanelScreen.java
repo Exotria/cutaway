@@ -187,21 +187,26 @@ public final class CutawayControlPanelScreen extends Screen {
         int maxScroll = Math.max(0, rows.size() - TIMELINE_VISIBLE_ROWS);
         timelineScrollOffset = Math.min(timelineScrollOffset, maxScroll);
 
-        // Top controls: Scroll Up/Down + Export Blueprint (.nbt)
+        // Top controls: Scroll Up/Down + Export Blueprint (.nbt) + Load/Clear Schematic Overlay
         addRenderableWidget(Button.builder(Component.literal("\u25B2"), b -> {
             if (timelineScrollOffset > 0) {
                 timelineScrollOffset--;
                 rebuildTabWidgets();
             }
-        }).bounds(bx, by - 4, 22, 16).build());
+        }).bounds(bx, by - 4, 20, 16).build());
         addRenderableWidget(Button.builder(Component.literal("\u25BC"), b -> {
             if (timelineScrollOffset < maxScroll) {
                 timelineScrollOffset++;
                 rebuildTabWidgets();
             }
-        }).bounds(bx + 26, by - 4, 22, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("Export Blueprint (.nbt)"), b -> send(Action.EXPORT_BLUEPRINT))
-            .bounds(bx + 136, by - 4, 144, 16).build());
+        }).bounds(bx + 22, by - 4, 20, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("Export .nbt"), b -> send(Action.EXPORT_BLUEPRINT))
+            .bounds(bx + 128, by - 4, 72, 16).build());
+        boolean hasOverlay = ClientOverlayState.schematicOverlay().active();
+        addRenderableWidget(Button.builder(
+            Component.literal(hasOverlay ? "Clear Ov." : "Load Ov."),
+            b -> send(hasOverlay ? Action.CLEAR_OVERLAY : Action.LOAD_LATEST_OVERLAY)
+        ).bounds(bx + 204, by - 4, 76, 16).build());
 
         int end = Math.min(rows.size(), timelineScrollOffset + TIMELINE_VISIBLE_ROWS);
         for (int idx = timelineScrollOffset; idx < end; idx++) {

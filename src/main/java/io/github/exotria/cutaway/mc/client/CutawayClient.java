@@ -31,6 +31,7 @@ public final class CutawayClient {
     private CutawayClient() {}
 
     public static void init(IEventBus modEventBus) {
+        modEventBus.addListener(CutawayClient::onClientSetup);
         modEventBus.addListener(CutawayClient::onRegisterGeometryLoaders);
         modEventBus.addListener(CutawayClient::onRegisterBlockColors);
 
@@ -41,6 +42,10 @@ public final class CutawayClient {
         gameBus.addListener(CutawayClient::onMouseScroll);
         gameBus.addListener(CutawayWorldOverlayRenderer::onRenderLevelStage);
         gameBus.addListener(CutawayWorldOverlayRenderer::onRenderBlockHighlight);
+    }
+
+    private static void onClientSetup(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent event) {
+        event.enqueueWork(io.github.exotria.cutaway.mc.compat.ponder.PonderCompat::register);
     }
 
     public static void openRadialWheel(MultitoolMode currentMode) {
