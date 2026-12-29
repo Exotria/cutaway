@@ -38,7 +38,6 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         REVERT_ENTRY,
         REDO_ENTRY,
         CLEAR_SELECTION,
-        // Milestone 3 additions: Virtual Floor, Ceiling Clip, Filters, CAD & Blueprints
         TOGGLE_DRAFTING_FLOOR,
         FLOOR_UP,
         FLOOR_DOWN,
@@ -52,7 +51,10 @@ public record RoomActionPayload(Action action, long param) implements CustomPack
         SELECT_Y_SLICE,
         SELECT_CONNECTED,
         EXPORT_BLUEPRINT,
-        PING_TWIN
+        PING_TWIN,
+        // Milestone 4 additions: Allowlisted Dry-Run 1t & Recursive Floating Auto-Glue
+        RUN_DRY_RUN_1T,
+        RUN_AUTO_GLUE
     }
 
     public static final Type<RoomActionPayload> TYPE =

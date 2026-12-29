@@ -12,9 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Server-to-client snapshot syncing active CutawayRoom status, per-player virtual Drafting Floor
- * and Y-Ceiling Clip, view filters, dual-model selection highlights, Tier 1 support warnings,
- * and rich Timeline rows (including hover-to-highlight footprints & transform arrow vectors).
+ * Server-to-client snapshot syncing active CutawayRoom status, per-player Drafting Floor &amp;
+ * Ceiling Clip, view filters, dual-model selection highlights, Tier 1 support warnings,
+ * Super Glue + Orphan overlays, Belt/Chain connector beams, Center of Mass + Mass/Lift &amp; BOM
+ * telemetry, and Timeline rows.
  */
 public record RoomSnapshotPayload(
     boolean openScreen,
@@ -42,6 +43,21 @@ public record RoomSnapshotPayload(
     List<BlockPos> selectedProxyCoords,
     List<BlockPos> invalidRealCoords,
     List<BlockPos> invalidProxyCoords,
+    List<BlockPos> orphanRealCoords,
+    List<BlockPos> orphanProxyCoords,
+    List<BlockPos> glueProxyMins,
+    List<BlockPos> glueProxyMaxs,
+    List<BlockPos> connectorStarts,
+    List<BlockPos> connectorEnds,
+    double comRealX,
+    double comRealY,
+    double comRealZ,
+    double comProxyX,
+    double comProxyY,
+    double comProxyZ,
+    double totalMass,
+    double estimatedLift,
+    List<String> bomSummaryLines,
     List<TimelineRow> timelineRows
 ) implements CustomPacketPayload {
 
@@ -76,7 +92,9 @@ public record RoomSnapshotPayload(
             1, 1, 1, 0, 0, 0x3BA7FF,
             false, 64, false, 4, "ALL", false, false, false,
             BlockPos.ZERO, BlockPos.ZERO,
-            List.of(), List.of(), List.of(), List.of(), List.of()
+            List.of(), List.of(), List.of(), List.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+            0, 0, 0, 0, 0, 0, 0, 0, List.of(), List.of()
         );
     }
 
@@ -106,6 +124,24 @@ public record RoomSnapshotPayload(
         writePosList(buf, p.selectedProxyCoords);
         writePosList(buf, p.invalidRealCoords);
         writePosList(buf, p.invalidProxyCoords);
+        writePosList(buf, p.orphanRealCoords);
+        writePosList(buf, p.orphanProxyCoords);
+        writePosList(buf, p.glueProxyMins);
+        writePosList(buf, p.glueProxyMaxs);
+        writePosList(buf, p.connectorStarts);
+        writePosList(buf, p.connectorEnds);
+        buf.writeDouble(p.comRealX);
+        buf.writeDouble(p.comRealY);
+        buf.writeDouble(p.comRealZ);
+        buf.writeDouble(p.comProxyX);
+        buf.writeDouble(p.comProxyY);
+        buf.writeDouble(p.comProxyZ);
+        buf.writeDouble(p.totalMass);
+        buf.writeDouble(p.estimatedLift);
+        buf.writeVarInt(p.bomSummaryLines.size());
+        for (String line : p.bomSummaryLines) {
+            buf.writeUtf(line, 96);
+        }
         buf.writeVarInt(p.timelineRows.size());
         for (TimelineRow r : p.timelineRows) {
             buf.writeVarLong(r.entryId);
@@ -151,6 +187,25 @@ public record RoomSnapshotPayload(
         List<BlockPos> selProxy = readPosList(buf);
         List<BlockPos> invReal = readPosList(buf);
         List<BlockPos> invProxy = readPosList(buf);
+        List<BlockPos> orphReal = readPosList(buf);
+        List<BlockPos> orphProxy = readPosList(buf);
+        List<BlockPos> glueMins = readPosList(buf);
+        List<BlockPos> glueMaxs = readPosList(buf);
+        List<BlockPos> connStarts = readPosList(buf);
+        List<BlockPos> connEnds = readPosList(buf);
+        double comRX = buf.readDouble();
+        double comRY = buf.readDouble();
+        double comRZ = buf.readDouble();
+        double comPX = buf.readDouble();
+        double comPY = buf.readDouble();
+        double comPZ = buf.readDouble();
+        double totalMass = buf.readDouble();
+        double estLift = buf.readDouble();
+        int bomCount = Math.min(32, buf.readVarInt());
+        List<String> bom = new ArrayList<>(bomCount);
+        for (int i = 0; i < bomCount; i++) {
+            bom.add(buf.readUtf(96));
+        }
         int rowCount = Math.min(200, buf.readVarInt());
         List<TimelineRow> rows = new ArrayList<>(rowCount);
         for (int i = 0; i < rowCount; i++) {
@@ -176,7 +231,9 @@ public record RoomSnapshotPayload(
             sx, sy, sz, openSeams, overlayMask, selColor,
             hasFloor, floorY, hasClip, clipOff, filterLabel, dimUnsel, hinge, sym,
             minB, maxB,
-            selReal, selProxy, invReal, invProxy, rows
+            selReal, selProxy, invReal, invProxy,
+            orphReal, orphProxy, glueMins, glueMaxs, connStarts, connEnds,
+            comRX, comRY, comRZ, comPX, comPY, comPZ, totalMass, estLift, bom, rows
         );
     }
 

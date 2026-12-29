@@ -34,6 +34,9 @@ public final class CutawayConfig {
         public final ModConfigSpec.DoubleValue proxyReachMultiplier;
         public final ModConfigSpec.IntValue blocksPerTickBudget;
         public final ModConfigSpec.IntValue maxAutoNudgeDistance;
+        public final ModConfigSpec.IntValue autoGlueMaxBlocks;
+        public final ModConfigSpec.IntValue autoGlueMaxSpan;
+        public final ModConfigSpec.BooleanValue autoGlueRequiresMaterials;
 
         Server(ModConfigSpec.Builder b) {
             b.push("room");
@@ -61,6 +64,18 @@ public final class CutawayConfig {
             maxAutoNudgeDistance = b
                 .comment("Maximum distance (blocks) to auto-nudge a ProxyView away from obstructing terrain on seam/stride expansion.")
                 .defineInRange("maxAutoNudgeDistance", 12, 1, 64);
+            b.pop();
+
+            b.push("auto_glue");
+            autoGlueMaxBlocks = b
+                .comment("Maximum connected floating blocks allowed for Recursive Honey/Super Auto-Glue.")
+                .defineInRange("autoGlueMaxBlocks", 2048, 8, 16384);
+            autoGlueMaxSpan = b
+                .comment("Maximum bounding-box side length (blocks) allowed for Recursive Floating Auto-Glue.")
+                .defineInRange("autoGlueMaxSpan", 48, 4, 128);
+            autoGlueRequiresMaterials = b
+                .comment("When true, Survival Auto-Glue consumes Recursive Honey Glue durability (1 per 64 blocks).")
+                .define("autoGlueRequiresMaterials", true);
             b.pop();
         }
     }

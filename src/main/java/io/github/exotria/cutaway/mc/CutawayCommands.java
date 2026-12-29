@@ -2,15 +2,18 @@ package io.github.exotria.cutaway.mc;
 
 import com.mojang.brigadier.CommandDispatcher;
 import io.github.exotria.cutaway.core.math.ViewMode;
+import io.github.exotria.cutaway.mc.room.AutoGlueService;
 import io.github.exotria.cutaway.mc.room.CutawayRoomManager;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 
 /**
  * Recovery and utility commands: {@code /cutaway status}, {@code /cutaway collapse},
- * {@code /cutaway reset}, and {@code /cutaway mode <compact|stride2|deck>}.
+ * {@code /cutaway reset}, {@code /cutaway mode <compact|stride2|deck>}, and {@code /cutaway autoglue}.
  */
 public final class CutawayCommands {
 
@@ -34,6 +37,16 @@ public final class CutawayCommands {
                 int count = CutawayRoomManager.get(player.serverLevel()).collapseNearestOrAll(player, true);
                 ctx.getSource().sendSuccess(() -> Component.literal("Reset " + count + " Cutaway room(s)."), true);
                 return count;
+            }))
+            .then(Commands.literal("autoglue").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                HitResult hit = player.pick(10.0, 0.0f, false);
+                if (!(hit instanceof BlockHitResult bhr) || hit.getType() != HitResult.Type.BLOCK) {
+                    ctx.getSource().sendFailure(Component.literal("Look at a block on your floating contraption within 10 blocks."));
+                    return 0;
+                }
+                boolean ok = AutoGlueService.tryAutoGlue(player.serverLevel(), player, bhr.getBlockPos());
+                return ok ? 1 : 0;
             }))
             .then(Commands.literal("mode")
                 .then(Commands.literal("compact").executes(ctx -> switchMode(ctx.getSource(), ViewMode.COMPACT_SEAMS)))

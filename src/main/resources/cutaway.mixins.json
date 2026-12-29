@@ -9,6 +9,7 @@
     "LevelSendBlockUpdatedMixin",
     "AbstractContainerMenuStillValidMixin",
     "BlockBehaviourCanSurviveMixin",
+    "BlockEntityTickGateMixin",
     "PlayerProxyReachMixin",
     "VirtualFloorCollisionMixin",
     "ServerGamePacketListenerAntiFlightMixin",

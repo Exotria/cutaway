@@ -1,0 +1,18 @@
+{
+  "replace": false,
+  "values": [
+    "#minecraft:dirt",
+    "#minecraft:base_stone_overworld",
+    "#minecraft:base_stone_nether",
+    "#minecraft:sand",
+    "#minecraft:terracotta",
+    "minecraft:grass_block",
+    "minecraft:bedrock",
+    "minecraft:end_stone",
+    "minecraft:gravel",
+    "minecraft:clay",
+    "minecraft:scaffolding",
+    "minecraft:water",
+    "minecraft:lava"
+  ]
+}
