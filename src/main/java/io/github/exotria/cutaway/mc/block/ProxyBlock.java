@@ -141,9 +141,7 @@ public class ProxyBlock extends Block implements EntityBlock {
                     if (!realState.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(realState)) {
                         List<ItemStack> drops = Block.getDrops(realState, serverLevel, realPos, realBe, player, tool);
                         for (ItemStack drop : drops) {
-                            if (!player.getInventory().add(drop)) {
-                                player.drop(drop, false);
-                            }
+                            CutawayRoomManager.routeSurvivalDrop(serverLevel, player, pos, drop);
                         }
                     }
                     tool.mineBlock(serverLevel, realState, realPos, player);

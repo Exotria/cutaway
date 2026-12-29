@@ -127,21 +127,26 @@ public final class CutawayControlPanelScreen extends Screen {
     }
 
     private void buildTickDiagTab(int bx, int by) {
-        addRenderableWidget(Button.builder(Component.literal("+1t Step"), b -> send(Action.STEP_TICK_1))
-            .bounds(bx, by, 86, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("+10t Step"), b -> send(Action.STEP_TICK_10))
-            .bounds(bx + 92, by, 86, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("+1t"), b -> send(Action.STEP_TICK_1))
+            .bounds(bx, by, 42, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("+10t"), b -> send(Action.STEP_TICK_10))
+            .bounds(bx + 46, by, 46, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Live Tick"), b -> send(Action.TOGGLE_LIVE_TICK))
-            .bounds(bx + 184, by, 96, 20).build());
+            .bounds(bx + 96, by, 68, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Dry-Run 1t"), b -> send(Action.RUN_DRY_RUN_1T))
+            .bounds(bx + 168, by, 112, 18).build());
 
-        addRenderableWidget(Button.builder(Component.literal("Support Warnings"), b -> send(Action.TOGGLE_OVERLAY_SUPPORT))
-            .bounds(bx, by + 30, 136, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Super Glue / Orphans"), b -> send(Action.TOGGLE_OVERLAY_GLUE))
-            .bounds(bx + 144, by + 30, 136, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Belt / Chain Beams"), b -> send(Action.TOGGLE_OVERLAY_CONNECTORS))
-            .bounds(bx, by + 56, 136, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Support Check"), b -> send(Action.TOGGLE_OVERLAY_SUPPORT))
+            .bounds(bx, by + 24, 92, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Glue / Orphans"), b -> send(Action.TOGGLE_OVERLAY_GLUE))
+            .bounds(bx + 96, by + 24, 92, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Connectors"), b -> send(Action.TOGGLE_OVERLAY_CONNECTORS))
+            .bounds(bx + 192, by + 24, 88, 18).build());
+
         addRenderableWidget(Button.builder(Component.literal("Center of Mass"), b -> send(Action.TOGGLE_OVERLAY_COM))
-            .bounds(bx + 144, by + 56, 136, 20).build());
+            .bounds(bx, by + 48, 136, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Auto-Glue Floating"), b -> send(Action.RUN_AUTO_GLUE))
+            .bounds(bx + 144, by + 48, 136, 18).build());
     }
 
     private void buildTransformTab(int bx, int by) {
@@ -266,12 +271,26 @@ public final class CutawayControlPanelScreen extends Screen {
             ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,
                 "Selection: " + snapshot.selectedRealCoords().size() + " | Warnings: " + snapshot.invalidRealCoords().size());
         } else if (activeTab == 1) {
-            graphics.drawString(font, "Locked-Physics Tick Control & Live Overlays", innerX, innerY, 0xFFE8F4FF, false);
+            graphics.drawString(font, "Tick Control, Dry-Run & Auto-Glue", innerX, innerY, 0xFFE8F4FF, false);
             int mask = snapshot.overlayMask();
-            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 2, panelTop + 138, (mask & (1 << OverlayFlag.SUPPORT_CHECK.ordinal())) != 0);
-            graphics.drawString(font, "Red Support Check", innerX + 16, panelTop + 139, 0xFFE8F4FF, false);
-            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 144, panelTop + 138, (mask & (1 << OverlayFlag.GLUE_ORPHANS.ordinal())) != 0);
-            graphics.drawString(font, "Glue & Orphans", innerX + 158, panelTop + 139, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 2, panelTop + 118, (mask & (1 << OverlayFlag.SUPPORT_CHECK.ordinal())) != 0);
+            graphics.drawString(font, "Support", innerX + 14, panelTop + 119, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 70, panelTop + 118, (mask & (1 << OverlayFlag.GLUE_ORPHANS.ordinal())) != 0);
+            graphics.drawString(font, "Glue", innerX + 82, panelTop + 119, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 124, panelTop + 118, (mask & (1 << OverlayFlag.CONNECTORS.ordinal())) != 0);
+            graphics.drawString(font, "Belts", innerX + 136, panelTop + 119, 0xFFE8F4FF, false);
+            ControlPanelRenderer.drawToggleIndicator(graphics, innerX + 182, panelTop + 118, (mask & (1 << OverlayFlag.COM_MARKER.ordinal())) != 0);
+            graphics.drawString(font, "CoM", innerX + 194, panelTop + 119, 0xFFE8F4FF, false);
+
+            String massLift = String.format("Mass: %.1f | Est. Lift: %.1f | Orphans: %d",
+                snapshot.totalMass(), snapshot.estimatedLift(), snapshot.orphanRealCoords().size());
+            ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 134, 280, 42, massLift);
+            String bomText = snapshot.bomSummaryLines().isEmpty()
+                ? "BOM: (empty)"
+                : "BOM: " + String.join(", ", snapshot.bomSummaryLines());
+            if (bomText.length() > 44) bomText = bomText.substring(0, 43) + "\u2026";
+            graphics.drawString(font, bomText, innerX + 6, panelTop + 150, 0xFF3A2812, false);
+            graphics.drawString(font, "Tip: Sneak+Right-Click floating build w/ Honey Bottle", innerX + 6, panelTop + 162, 0xFF6B4E23, false);
         } else if (activeTab == 2) {
             graphics.drawString(font, "CAD Transforms, Pivot & Selection Tools (" + snapshot.selectedRealCoords().size() + " sel)", innerX, innerY, 0xFFE8F4FF, false);
             ControlPanelRenderer.drawParchmentSection(graphics, font, innerX, panelTop + 144, 280, 32,

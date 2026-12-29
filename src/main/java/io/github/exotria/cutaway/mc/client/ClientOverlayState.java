@@ -3,6 +3,7 @@ package io.github.exotria.cutaway.mc.client;
 import io.github.exotria.cutaway.core.math.IntBounds;
 import io.github.exotria.cutaway.core.math.IntVec3;
 import io.github.exotria.cutaway.mc.client.ui.CutawayControlPanelScreen;
+import io.github.exotria.cutaway.mc.network.DiagnosticFlashPayload;
 import io.github.exotria.cutaway.mc.network.PingTwinPayload;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
 import io.github.exotria.cutaway.mc.network.SeamPulsePayload;
@@ -18,19 +19,21 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Client-only transient overlay, seam-pulse, Ping Twin tracer, Timeline hover state, and latest
- * room snapshot cache. Strictly cleared on logout/unload (Design Doc Section 9).
+ * Client-only transient overlay, seam-pulse, Ping Twin tracer, Diagnostic Flash (Auto-Glue / Dry-Run),
+ * Timeline hover state, and latest room snapshot cache. Strictly cleared on logout/unload.
  */
 public final class ClientOverlayState {
 
     public record ActivePulse(BlockPos originPos, int axisOrdinal, int cutIndex, boolean widened, long createdAtMs) {}
     public record ActivePing(BlockPos realPos, BlockPos proxyPos, int color, long createdAtMs) {}
+    public record ActiveFlash(int colorRgb, long durationMs, List<BlockPos> mins, List<BlockPos> maxs, long createdAtMs) {}
 
     private static final long PULSE_DURATION_MS = 400L;
     private static final long PING_DURATION_MS = 1600L;
 
     private static final List<ActivePulse> ACTIVE_PULSES = new ArrayList<>();
     private static final List<ActivePing> ACTIVE_PINGS = new ArrayList<>();
+    private static final List<ActiveFlash> ACTIVE_FLASHES = new ArrayList<>();
     private static volatile RoomSnapshotPayload latestSnapshot = RoomSnapshotPayload.empty(false);
     @Nullable
     private static volatile RoomSnapshotPayload.TimelineRow hoveredTimelineRow = null;
@@ -98,6 +101,16 @@ public final class ClientOverlayState {
         ACTIVE_PINGS.add(new ActivePing(payload.realPos(), payload.proxyPos(), payload.color(), System.currentTimeMillis()));
     }
 
+    public static synchronized void triggerDiagnosticFlash(DiagnosticFlashPayload payload) {
+        ACTIVE_FLASHES.add(new ActiveFlash(
+            payload.colorRgb(),
+            Math.max(500L, payload.durationMs()),
+            payload.boxMins(),
+            payload.boxMaxs(),
+            System.currentTimeMillis()
+        ));
+    }
+
     public static synchronized List<ActivePulse> snapshotActivePulses() {
         long now = System.currentTimeMillis();
         Iterator<ActivePulse> it = ACTIVE_PULSES.iterator();
@@ -120,9 +133,22 @@ public final class ClientOverlayState {
         return List.copyOf(ACTIVE_PINGS);
     }
 
+    public static synchronized List<ActiveFlash> snapshotActiveFlashes() {
+        long now = System.currentTimeMillis();
+        Iterator<ActiveFlash> it = ACTIVE_FLASHES.iterator();
+        while (it.hasNext()) {
+            ActiveFlash f = it.next();
+            if (now - f.createdAtMs() > f.durationMs()) {
+                it.remove();
+            }
+        }
+        return List.copyOf(ACTIVE_FLASHES);
+    }
+
     public static synchronized void clearAll() {
         ACTIVE_PULSES.clear();
         ACTIVE_PINGS.clear();
+        ACTIVE_FLASHES.clear();
         hoveredTimelineRow = null;
         latestSnapshot = RoomSnapshotPayload.empty(false);
     }

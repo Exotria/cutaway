@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import io.github.exotria.cutaway.core.math.DraftingFloorMath;
 import io.github.exotria.cutaway.core.math.IntBounds;
+import io.github.exotria.cutaway.core.room.OverlayFlag;
 import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.CutawayRegistries;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
@@ -32,11 +33,11 @@ import java.util.List;
  * <ul>
  *   <li>Shared per-player selection boxes on both real and proxy models</li>
  *   <li>Tier 1 always-on pulsing red {@code canSurvive} warning boxes</li>
- *   <li>Personal translucent {@code Drafting Floor} drafting grid</li>
- *   <li>Ping Twin tracer beams connecting real block &lt;-&gt; exploded proxy twin</li>
- *   <li>Timeline hover-to-highlight boxes + directional Push/Pull arrows &amp; curved X/Y/Z rotation arcs</li>
- *   <li>Brief sliding wireframe pulses along shifted seam planes</li>
- *   <li>Stride-aligned placement wireframe target (cyan when valid, red when occupied across seam)</li>
+ *   <li>Stride-scaled green Super Glue wireframes + amber Orphan block outlines</li>
+ *   <li>Cyan/gold Belt &amp; Chain connector beams across exploded air gaps</li>
+ *   <li>Synchronized 3D Center of Mass (CoM) crosshairs (real + proxy)</li>
+ *   <li>Timed Diagnostic Flashes (Auto-Glue ground blockers, Auto-Glue boxes, Dry-Run changes &amp; grey skipped BEs)</li>
+ *   <li>Personal translucent {@code Drafting Floor} grid, Ping Twin tracers, Timeline arrows, and seam pulses</li>
  * </ul>
  */
 public final class CutawayWorldOverlayRenderer {
@@ -53,9 +54,10 @@ public final class CutawayWorldOverlayRenderer {
         RoomSnapshotPayload snap = ClientOverlayState.latestSnapshot();
         List<ClientOverlayState.ActivePulse> pulses = ClientOverlayState.snapshotActivePulses();
         List<ClientOverlayState.ActivePing> pings = ClientOverlayState.snapshotActivePings();
+        List<ClientOverlayState.ActiveFlash> flashes = ClientOverlayState.snapshotActiveFlashes();
         RoomSnapshotPayload.TimelineRow hoveredRow = ClientOverlayState.hoveredTimelineRow();
 
-        if (!snap.hasRoom() && pulses.isEmpty() && pings.isEmpty() && hoveredRow == null) {
+        if (!snap.hasRoom() && pulses.isEmpty() && pings.isEmpty() && flashes.isEmpty() && hoveredRow == null) {
             return;
         }
 
@@ -68,12 +70,13 @@ public final class CutawayWorldOverlayRenderer {
             ? CutawayConfig.CLIENT.overlayOpacity.get().floatValue()
             : 0.45f;
         float alpha = Math.min(1.0f, opacity + 0.35f);
+        long now = System.currentTimeMillis();
 
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
 
-        // 1. Dual-model shared selection highlights (colored per player)
         if (snap.hasRoom()) {
+            // 1. Dual-model shared selection highlights
             int col = snap.selectionColor();
             float r = ((col >> 16) & 0xFF) / 255.0f;
             float g = ((col >> 8) & 0xFF) / 255.0f;
@@ -85,9 +88,9 @@ public final class CutawayWorldOverlayRenderer {
                 LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.015), r, g, b, alpha);
             }
 
-            // 2. Tier 1 Always-On Pulsing Red Support Warnings (real + proxy)
+            // 2. Tier 1 Always-On Pulsing Red Support Warnings
             if (!snap.invalidRealCoords().isEmpty() || !snap.invalidProxyCoords().isEmpty()) {
-                float pulse = 0.55f + 0.45f * (float) Math.sin(System.currentTimeMillis() * 0.008);
+                float pulse = 0.55f + 0.45f * (float) Math.sin(now * 0.008);
                 for (BlockPos pos : snap.invalidRealCoords()) {
                     LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.025), 1.0f, 0.15f, 0.15f, pulse);
                 }
@@ -96,15 +99,63 @@ public final class CutawayWorldOverlayRenderer {
                 }
             }
 
-            // 3. Personal Virtual Drafting Floor blueprint grid
+            // 3. Stride-scaled green Super Glue wireframes + amber Orphan block outlines
+            int glueCount = Math.min(snap.glueProxyMins().size(), snap.glueProxyMaxs().size());
+            for (int i = 0; i < glueCount; i++) {
+                BlockPos lo = snap.glueProxyMins().get(i);
+                BlockPos hi = snap.glueProxyMaxs().get(i);
+                AABB box = new AABB(lo.getX(), lo.getY(), lo.getZ(), hi.getX() + 1, hi.getY() + 1, hi.getZ() + 1).inflate(0.03);
+                LevelRenderer.renderLineBox(poseStack, lines, box, 0.25f, 0.92f, 0.42f, alpha);
+            }
+            for (BlockPos pos : snap.orphanRealCoords()) {
+                LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.02), 1.0f, 0.68f, 0.12f, alpha);
+            }
+            for (BlockPos pos : snap.orphanProxyCoords()) {
+                LevelRenderer.renderLineBox(poseStack, lines, new AABB(pos).inflate(0.02), 1.0f, 0.68f, 0.12f, alpha);
+            }
+
+            // 4. Cyan/gold Belt & Chain connector beams across exploded air gaps
+            int connCount = Math.min(snap.connectorStarts().size(), snap.connectorEnds().size());
+            for (int i = 0; i < connCount; i++) {
+                BlockPos s = snap.connectorStarts().get(i);
+                BlockPos e = snap.connectorEnds().get(i);
+                drawSegment(
+                    poseStack, lines,
+                    s.getX() + 0.5f, s.getY() + 0.5f, s.getZ() + 0.5f,
+                    e.getX() + 0.5f, e.getY() + 0.5f, e.getZ() + 0.5f,
+                    0.20f, 0.92f, 0.95f, 0.95f
+                );
+            }
+
+            // 5. Synchronized 3D Center of Mass (CoM) crosshairs
+            if ((snap.overlayMask() & (1 << OverlayFlag.COM_MARKER.ordinal())) != 0) {
+                drawCrosshair(poseStack, lines, (float) snap.comRealX(), (float) snap.comRealY(), (float) snap.comRealZ(), 0.75f);
+                drawCrosshair(poseStack, lines, (float) snap.comProxyX(), (float) snap.comProxyY(), (float) snap.comProxyZ(), 1.15f);
+            }
+
+            // 6. Personal Virtual Drafting Floor blueprint grid
             CutawayRoomManager.VirtualFloorSpec floorSpec = ClientOverlayState.virtualFloorSpec();
             if (floorSpec != null && floorSpec.floorY() != null && floorSpec.proxyWorldBounds() != null) {
                 renderDraftingFloorGrid(poseStack, lines, floorSpec.proxyWorldBounds(), floorSpec.floorY(), alpha * 0.7f);
             }
         }
 
-        // 4. Ping Twin tracer beams (real <-> proxy)
-        long now = System.currentTimeMillis();
+        // 7. Diagnostic Flashes (Auto-Glue ground blockers, newly spawned glue boxes, Dry-Run changes & grey skipped BEs)
+        for (ClientOverlayState.ActiveFlash flash : flashes) {
+            float fade = Math.max(0.15f, 1.0f - (float) (now - flash.createdAtMs()) / (float) flash.durationMs());
+            float fr = ((flash.colorRgb() >> 16) & 0xFF) / 255.0f;
+            float fg = ((flash.colorRgb() >> 8) & 0xFF) / 255.0f;
+            float fb = (flash.colorRgb() & 0xFF) / 255.0f;
+            int n = Math.min(flash.mins().size(), flash.maxs().size());
+            for (int i = 0; i < n; i++) {
+                BlockPos lo = flash.mins().get(i);
+                BlockPos hi = flash.maxs().get(i);
+                AABB box = new AABB(lo.getX(), lo.getY(), lo.getZ(), hi.getX() + 1, hi.getY() + 1, hi.getZ() + 1).inflate(0.035);
+                LevelRenderer.renderLineBox(poseStack, lines, box, fr, fg, fb, fade);
+            }
+        }
+
+        // 8. Ping Twin tracer beams (real <-> proxy)
         for (ClientOverlayState.ActivePing ping : pings) {
             float fade = Math.max(0.0f, 1.0f - (now - ping.createdAtMs()) / 1600.0f);
             float r = ((ping.color() >> 16) & 0xFF) / 255.0f;
@@ -120,12 +171,12 @@ public final class CutawayWorldOverlayRenderer {
             );
         }
 
-        // 5. Timeline Hover-to-Highlight + Directional Push/Pull Arrows & Curved X/Y/Z Rotation Arcs
+        // 9. Timeline Hover-to-Highlight + Arrows & Rotation Arcs
         if (hoveredRow != null) {
             renderTimelineHoverOverlay(poseStack, lines, hoveredRow);
         }
 
-        // 6. Sliding wireframe seam pulses
+        // 10. Sliding wireframe seam pulses
         float pulseIntensity = CutawayConfig.CLIENT_SPEC.isLoaded()
             ? CutawayConfig.CLIENT.seamPulseIntensity.get().floatValue()
             : 0.85f;
@@ -148,6 +199,13 @@ public final class CutawayWorldOverlayRenderer {
         buffers.endBatch(RenderType.lines());
     }
 
+    private static void drawCrosshair(PoseStack poseStack, VertexConsumer lines, float cx, float cy, float cz, float arm) {
+        drawSegment(poseStack, lines, cx - arm, cy, cz, cx + arm, cy, cz, 1.0f, 0.85f, 0.15f, 1.0f);
+        drawSegment(poseStack, lines, cx, cy - arm, cz, cx, cy + arm, cz, 1.0f, 0.85f, 0.15f, 1.0f);
+        drawSegment(poseStack, lines, cx, cy, cz - arm, cx, cy, cz + arm, 1.0f, 0.85f, 0.15f, 1.0f);
+        LevelRenderer.renderLineBox(poseStack, lines, new AABB(cx - 0.18, cy - 0.18, cz - 0.18, cx + 0.18, cy + 0.18, cz + 0.18), 1.0f, 0.55f, 0.10f, 1.0f);
+    }
+
     private static void renderDraftingFloorGrid(
         PoseStack poseStack,
         VertexConsumer lines,
@@ -162,10 +220,7 @@ public final class CutawayWorldOverlayRenderer {
         float minZ = fp.min().z();
         float maxZ = fp.max().z() + 1.0f;
 
-        // Outer brass perimeter frame
         LevelRenderer.renderLineBox(poseStack, lines, new AABB(minX, floorY, minZ, maxX, y, maxZ), 0.90f, 0.72f, 0.28f, alpha);
-
-        // Interior blueprint grid lines (every 2 blocks for visual clarity)
         for (int x = fp.min().x(); x <= fp.max().x() + 1; x += 2) {
             drawSegment(poseStack, lines, x, y, minZ, x, y, maxZ, 0.35f, 0.78f, 1.0f, alpha * 0.65f);
         }
@@ -208,7 +263,6 @@ public final class CutawayWorldOverlayRenderer {
             float px = pivot.getX() + 0.5f;
             float py = pivot.getY() + 0.5f;
             float pz = pivot.getZ() + 0.5f;
-            // Color-coded axis arc: Red=X, Green=Y, Blue=Z (Design Doc Section 7C)
             float ar = row.visualAxisOrdinal() == 0 ? 1.0f : 0.25f;
             float ag = row.visualAxisOrdinal() == 1 ? 1.0f : 0.25f;
             float ab = row.visualAxisOrdinal() == 2 ? 1.0f : 0.25f;
@@ -229,9 +283,9 @@ public final class CutawayWorldOverlayRenderer {
         float c = (float) Math.cos(angle) * radius;
         float s = (float) Math.sin(angle) * radius;
         return switch (axisOrdinal) {
-            case 0 -> new float[] { px, py + c, pz + s }; // X-axis pitch arc
-            case 2 -> new float[] { px + c, py + s, pz }; // Z-axis roll arc
-            default -> new float[] { px + c, py, pz + s }; // Y-axis yaw arc
+            case 0 -> new float[] { px, py + c, pz + s };
+            case 2 -> new float[] { px + c, py + s, pz };
+            default -> new float[] { px + c, py, pz + s };
         };
     }
 
@@ -254,10 +308,6 @@ public final class CutawayWorldOverlayRenderer {
         lines.addVertex(pose, x1, y1, z1).setColor(r, g, b, a).setNormal(pose, nx, ny, nz);
     }
 
-    /**
-     * Draws the stride-aligned placement target wireframe when holding a BlockItem and hovering a
-     * {@code cutaway:proxy_block}: cyan if the real destination is empty, red if occupied across seam.
-     */
     public static void onRenderBlockHighlight(RenderHighlightEvent.Block event) {
         Minecraft mc = Minecraft.getInstance();
         Level level = mc.level;

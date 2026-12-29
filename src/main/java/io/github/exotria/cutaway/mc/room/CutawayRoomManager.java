@@ -1,6 +1,10 @@
 package io.github.exotria.cutaway.mc.room;
 
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import io.github.exotria.cutaway.core.adapter.BlockData;
+import io.github.exotria.cutaway.core.diagnostics.DryRunSimulator;
+import io.github.exotria.cutaway.core.diagnostics.OrphanAndGlueAnalyzer;
+import io.github.exotria.cutaway.core.diagnostics.TelemetryCalculator;
 import io.github.exotria.cutaway.core.math.Axis3D;
 import io.github.exotria.cutaway.core.math.CoordinateMapper;
 import io.github.exotria.cutaway.core.math.Direction3D;
@@ -22,9 +26,13 @@ import io.github.exotria.cutaway.core.transform.TransformOp;
 import io.github.exotria.cutaway.core.transform.TransformResult;
 import io.github.exotria.cutaway.mc.CutawayConfig;
 import io.github.exotria.cutaway.mc.CutawayRegistries;
+import io.github.exotria.cutaway.mc.CutawayTags;
 import io.github.exotria.cutaway.mc.SilentRemovalGuard;
+import io.github.exotria.cutaway.mc.block.DraftingConsoleBlockEntity;
 import io.github.exotria.cutaway.mc.block.ProxyBlockEntity;
+import io.github.exotria.cutaway.mc.compat.create.CreateCompat;
 import io.github.exotria.cutaway.mc.network.CutawayNetworking;
+import io.github.exotria.cutaway.mc.network.DiagnosticFlashPayload;
 import io.github.exotria.cutaway.mc.network.PingTwinPayload;
 import io.github.exotria.cutaway.mc.network.RoomActionPayload;
 import io.github.exotria.cutaway.mc.network.RoomSnapshotPayload;
@@ -36,9 +44,12 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -53,8 +64,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-{@link ServerLevel} manager coordinating active {@link CutawayRoom}s, Mixin fast-path guards,
- * virtual Drafting Floor collision & anti-flight queries, Blueprint export, Control Panel actions,
- * and crash-safe recovery.
+ * locked-physics tick gating, virtual Drafting Floor, Blueprint export, Allowlisted Dry-Run 1t,
+ * Auto-Glue, Console chest-first drop routing, and Aeronautics telemetry.
  */
 public final class CutawayRoomManager {
 
@@ -97,9 +108,35 @@ public final class CutawayRoomManager {
     }
 
     /**
-     * Resolves a player's personal virtual {@code Drafting Floor} spec (server-side) for
-     * {@code VirtualFloorCollisionMixin}.
+     * Routes a Survival drop into the nearest {@link DraftingConsoleBlockEntity} anchor chest
+     * within 12 blocks first, then to the player's inventory, then neatly at the player's feet.
      */
+    public static void routeSurvivalDrop(ServerLevel level, Player player, BlockPos searchOrigin, ItemStack drop) {
+        if (drop.isEmpty()) return;
+        ItemStack remaining = drop.copy();
+
+        BlockPos center = player.blockPosition();
+        int r = 12;
+        outer:
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!level.isLoaded(p)) continue;
+                    BlockEntity be = level.getBlockEntity(p);
+                    if (be instanceof DraftingConsoleBlockEntity console) {
+                        remaining = console.insertDrop(remaining);
+                        if (remaining.isEmpty()) break outer;
+                    }
+                }
+            }
+        }
+
+        if (!remaining.isEmpty() && !player.getInventory().add(remaining)) {
+            player.drop(remaining, false);
+        }
+    }
+
     @Nullable
     public static VirtualFloorSpec getVirtualFloorForPlayer(ServerPlayer player) {
         ServerLevel sl = player.serverLevel();
@@ -117,10 +154,6 @@ public final class CutawayRoomManager {
         return null;
     }
 
-    /**
-     * Returns true when a Survival player is standing on their personal virtual Drafting Floor,
-     * used by {@code ServerGamePacketListenerAntiFlightMixin} to prevent fly-kick rubber-banding.
-     */
     public static boolean isPlayerOnVirtualFloor(ServerPlayer player) {
         VirtualFloorSpec spec = getVirtualFloorForPlayer(player);
         if (spec == null) return false;
@@ -153,6 +186,21 @@ public final class CutawayRoomManager {
         }
         ServerSubLevel sub = adapter.findSubLevelContaining(pos);
         return sub != null && roomsByTargetSublevel.containsKey(sub.getUniqueId());
+    }
+
+    /**
+     * Used by {@code BlockEntityTickGateMixin}: pauses BlockEntity ticking inside a frozen real
+     * target when {@code TickMode == PAUSED}, and allows ticking during {@code STEPPING} or
+     * {@code LIVE_LOCKED_PHYSICS}.
+     */
+    public boolean shouldPauseBlockEntityTick(BlockPos pos) {
+        if (roomsByTargetSublevel.isEmpty()) {
+            return false;
+        }
+        ServerSubLevel sub = adapter.findSubLevelContaining(pos);
+        if (sub == null) return false;
+        CutawayRoom room = roomsByTargetSublevel.get(sub.getUniqueId());
+        return room != null && room.tickMode() == TickMode.PAUSED;
     }
 
     public void tick() {
@@ -278,7 +326,6 @@ public final class CutawayRoomManager {
         } else {
             pState.activeSelection().add(realCoord);
         }
-        // Also pulse a Ping Twin tracer beam on select so builder immediately sees the counterpart!
         CutawayNetworking.sendToPlayer(player, new PingTwinPayload(
             proxyBe.getTargetLocalPos(), proxyBe.getBlockPos(), pState.selectionColor()
         ));
@@ -330,9 +377,6 @@ public final class CutawayRoomManager {
         return InteractionResult.FAIL;
     }
 
-    /**
-     * Handles all actions dispatched from the Create-styled 2D Control Panel screen (M2 + M3).
-     */
     public void handleControlPanelAction(ServerPlayer player, RoomActionPayload payload) {
         CutawayRoom room = primaryRoom();
         if (payload.action() == RoomActionPayload.Action.REQUEST_SYNC) {
@@ -416,6 +460,14 @@ public final class CutawayRoomManager {
                     CutawayNetworking.sendToPlayer(player, new PingTwinPayload(realPos, proxyPos, pState.selectionColor()));
                 }
             }
+            case RUN_DRY_RUN_1T -> runAllowlistedDryRun(room, player);
+            case RUN_AUTO_GLUE -> {
+                Map<IntVec3, BlockData> blocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
+                if (!blocks.isEmpty()) {
+                    IntVec3 seed = blocks.keySet().iterator().next();
+                    AutoGlueService.tryAutoGlue(level, player, SableSublevelAdapter.toBlockPos(seed));
+                }
+            }
             case PERSONAL_UNDO -> {
                 TimelineActionResult res = room.timeline().undoPersonal(player.getUUID(), player.getGameProfile().getName(), adapter);
                 handleTimelineResult(room, player, res);
@@ -463,6 +515,41 @@ public final class CutawayRoomManager {
         }
 
         broadcastSnapshot(room);
+    }
+
+    private void runAllowlistedDryRun(CutawayRoom room, ServerPlayer player) {
+        Map<IntVec3, BlockData> snap = adapter.snapshotNonAirBlocks(room.rootTargetId());
+        int cap = CutawayConfig.SERVER.dryRunVolumeCap.get();
+        DryRunSimulator.DryRunResult res = DryRunSimulator.simulateOneTick(
+            snap,
+            cap,
+            data -> {
+                BlockState bs = adapter.fromBlockData(data);
+                return bs.is(CutawayTags.DRY_RUN_ALLOWLIST) || data.blockId().startsWith("create:");
+            },
+            data -> data.container() || !data.nbtPayload().isEmpty()
+        );
+        player.displayClientMessage(Component.literal(res.message()), true);
+        if (res.status() != DryRunSimulator.Status.OK) return;
+
+        CoordinateMapper mapper = room.rootCluster().mapper();
+        // Flash amber predicted state changes
+        sendCoordsFlash(player, mapper, res.predictedStateChanges(), 0xFFB83B, 3000);
+        // Flash neutral grey "Skipped in Dry-Run" outlines for unknown modded BEs
+        sendCoordsFlash(player, mapper, res.skippedUnknownBes(), 0x9AA4B0, 3000);
+    }
+
+    private void sendCoordsFlash(ServerPlayer player, CoordinateMapper mapper, Set<IntVec3> realCoords, int rgb, int durationMs) {
+        if (realCoords.isEmpty()) return;
+        List<BlockPos> mins = new ArrayList<>(realCoords.size() * 2);
+        List<BlockPos> maxs = new ArrayList<>(realCoords.size() * 2);
+        for (IntVec3 r : realCoords) {
+            BlockPos rp = SableSublevelAdapter.toBlockPos(r);
+            BlockPos pp = SableSublevelAdapter.toBlockPos(mapper.toProxy(r));
+            mins.add(rp); maxs.add(rp);
+            mins.add(pp); maxs.add(pp);
+        }
+        CutawayNetworking.sendToPlayer(player, new DiagnosticFlashPayload(rgb, durationMs, mins, maxs));
     }
 
     private void applySeamResult(CutawayRoom room, ServerPlayer player, CutawayRoom.SeamChangeResult res) {
@@ -619,6 +706,52 @@ public final class CutawayRoomManager {
             }
         }
 
+        // Milestone 4: Super Glue + Orphan overlay, Belt/Chain connectors, CoM & BOM telemetry
+        Map<IntVec3, BlockData> rootBlocks = adapter.snapshotNonAirBlocks(room.rootTargetId());
+        List<BlockPos> orphanReal = new ArrayList<>();
+        List<BlockPos> orphanProxy = new ArrayList<>();
+        List<BlockPos> glueProxyMins = new ArrayList<>();
+        List<BlockPos> glueProxyMaxs = new ArrayList<>();
+        if (room.overlays().contains(OverlayFlag.GLUE_ORPHANS)) {
+            List<IntBounds> glueBoxes = CreateCompat.collectSuperGlueBoxes(level, root.realBounds());
+            for (IntBounds gb : glueBoxes) {
+                IntBounds scaled = mapper.computeExpandedBounds(gb);
+                glueProxyMins.add(SableSublevelAdapter.toBlockPos(scaled.min()));
+                glueProxyMaxs.add(SableSublevelAdapter.toBlockPos(scaled.max()));
+            }
+            OrphanAndGlueAnalyzer.AnalysisResult oa = OrphanAndGlueAnalyzer.analyze(rootBlocks.keySet(), glueBoxes);
+            for (IntVec3 o : oa.orphanBlocks()) {
+                orphanReal.add(SableSublevelAdapter.toBlockPos(o));
+                orphanProxy.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(o)));
+            }
+        }
+
+        List<BlockPos> connStarts = new ArrayList<>();
+        List<BlockPos> connEnds = new ArrayList<>();
+        if (room.overlays().contains(OverlayFlag.CONNECTORS)) {
+            for (CreateCompat.ConnectorPair pair : CreateCompat.collectBeltConnectors(level, root.realBounds())) {
+                connStarts.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(SableSublevelAdapter.toIntVec3(pair.start()))));
+                connEnds.add(SableSublevelAdapter.toBlockPos(mapper.toProxy(SableSublevelAdapter.toIntVec3(pair.end()))));
+            }
+        }
+
+        TelemetryCalculator.TelemetryReport telemetry = TelemetryCalculator.compute(
+            rootBlocks, pState.activeSelection().positions()
+        );
+        IntVec3 comFloorReal = new IntVec3(
+            (int) Math.floor(telemetry.centerOfMass().x()),
+            (int) Math.floor(telemetry.centerOfMass().y()),
+            (int) Math.floor(telemetry.centerOfMass().z())
+        );
+        IntVec3 comFloorProxy = mapper.toProxy(comFloorReal);
+        List<String> bomLines = new ArrayList<>();
+        int bomLimit = Math.min(4, telemetry.selectionBom().size());
+        for (int i = 0; i < bomLimit; i++) {
+            TelemetryCalculator.BomEntry be = telemetry.selectionBom().get(i);
+            String shortId = be.blockId().contains(":") ? be.blockId().substring(be.blockId().indexOf(':') + 1) : be.blockId();
+            bomLines.add(be.count() + "x " + shortId);
+        }
+
         List<RoomSnapshotPayload.TimelineRow> rows = new ArrayList<>();
         for (TimelineEntry e : room.timeline().entriesNewestFirst()) {
             TimelineEntry.VisualHint vh = e.visualHint();
@@ -678,6 +811,13 @@ public final class CutawayRoomManager {
             SableSublevelAdapter.toBlockPos(proxyBounds.max()),
             selReal, selProxy,
             invReal, invProxy,
+            orphanReal, orphanProxy,
+            glueProxyMins, glueProxyMaxs,
+            connStarts, connEnds,
+            telemetry.centerOfMass().x(), telemetry.centerOfMass().y(), telemetry.centerOfMass().z(),
+            comFloorProxy.x() + 0.5, comFloorProxy.y() + 0.5, comFloorProxy.z() + 0.5,
+            telemetry.totalMass(), telemetry.estimatedLift(),
+            bomLines,
             rows
         );
     }
