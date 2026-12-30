@@ -406,7 +406,8 @@ public final class MultitoolRadialScreen extends Screen {
             case PROJECT -> "Project";
             case SEAM_SEPARATOR -> "Seam Cut";
             case SELECT -> "Select";
-            case TRANSFORM -> "Transform";
+            case TRANSFORM -> "Slide";
+            case ROTATE -> "Rotate";
         };
     }
 
@@ -419,9 +420,11 @@ public final class MultitoolRadialScreen extends Screen {
             case SEAM_SEPARATOR ->
                 "Splits a contraption open along block edges so you can work inside tight interiors. Clicking either side of an edge pushes that half outward.";
             case SELECT ->
-                "Builds a multi-block selection across both real and proxy models for atomic moves, rotations, mirroring, and symmetry edits.";
+                "Builds a multi-block selection across both real and proxy models for atomic slides, rotations, mirroring, and symmetry edits.";
             case TRANSFORM ->
-                "Nudges or rotates your active selection atomically across the contraption without breaking contraption links or dropping container items.";
+                "Slides your selection (or a single block) 1 block at a time with live 3D push/pull preview arrows, without dropping container items or breaking links.";
+            case ROTATE ->
+                "Spins your selection (or a single block) 90\u00B0 around the aimed face's axis with a live color-coded rotation axis rod and animated spin arrows.";
         };
     }
 
@@ -431,7 +434,8 @@ public final class MultitoolRadialScreen extends Screen {
             case PROJECT -> "Right-Click: Open / Join Room  |  Shift+Right-Click: Collapse & Unfreeze";
             case SEAM_SEPARATOR -> "Aim near block edge + Right-Click: Push Open  |  Shift+Right-Click: Pull Closed";
             case SELECT -> "Right-Click: Toggle Single Block  |  Shift+Right-Click: Set 3D Box Corners";
-            case TRANSFORM -> "Right-Click Face: Push / Rotate Selection  |  Shift+Right-Click: Reverse";
+            case TRANSFORM -> "Right-Click Face: Push Away  |  Shift+Right-Click: Pull Toward You";
+            case ROTATE -> "Right-Click Face: Rotate 90\u00B0 CW  |  Shift+Right-Click: Reverse (CCW)";
         };
     }
 
@@ -441,7 +445,8 @@ public final class MultitoolRadialScreen extends Screen {
             case PROJECT -> "View";
             case SEAM_SEPARATOR -> "Seams";
             case SELECT -> "History";
-            case TRANSFORM -> "Xform";
+            case TRANSFORM -> "Align";
+            case ROTATE -> "Pivot";
         };
     }
 
@@ -451,7 +456,8 @@ public final class MultitoolRadialScreen extends Screen {
             case PROJECT -> "Quick Settings: View & Proxy Positioning";
             case SEAM_SEPARATOR -> "Quick Settings: Seams, Stride & Ceiling Clip";
             case SELECT -> "Quick Settings: Edit Timeline & Schematics";
-            case TRANSFORM -> "Quick Settings: CAD Transforms & Selection";
+            case TRANSFORM -> "Quick Settings: Alignment, Mirror & Symmetry";
+            case ROTATE -> "Quick Settings: Pivot (Center / Hinge) & Rotation";
         };
     }
 
@@ -466,7 +472,9 @@ public final class MultitoolRadialScreen extends Screen {
             case SELECT ->
                 "Review per-player edit history with 3D hover highlights, revert or redo edits cleanly, export Create .nbt blueprints, or load a Schematic Ghost Overlay.";
             case TRANSFORM ->
-                "Rotate 90\u00B0, mirror/flip, align selections, clear selection, toggle Dim Unselected, switch Center vs Hinge Pivot, or enable a Live Symmetry Plane.";
+                "Align selections cleanly, mirror across X/Z, clear selection, toggle Dim Unselected, or enable a Live Symmetry Plane for mirrored building.";
+            case ROTATE ->
+                "Toggle between Center Pivot and Hinge Pivot (rotate around the exact block you click), trigger 90\u00B0 X/Y/Z spins, or mirror selections.";
         };
     }
 
@@ -475,7 +483,7 @@ public final class MultitoolRadialScreen extends Screen {
             case OPEN_CONSOLE -> 1;
             case PROJECT, SEAM_SEPARATOR -> 0;
             case SELECT -> 3;
-            case TRANSFORM -> 2;
+            case TRANSFORM, ROTATE -> 2;
         };
     }
 }
