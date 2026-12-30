@@ -8,6 +8,7 @@
     { "predicate": { "cutaway:mode": 0.15 }, "model": "cutaway:item/drafting_multitool_project" },
     { "predicate": { "cutaway:mode": 0.35 }, "model": "cutaway:item/drafting_multitool_seam" },
     { "predicate": { "cutaway:mode": 0.55 }, "model": "cutaway:item/drafting_multitool_select" },
-    { "predicate": { "cutaway:mode": 0.75 }, "model": "cutaway:item/drafting_multitool_transform" }
+    { "predicate": { "cutaway:mode": 0.75 }, "model": "cutaway:item/drafting_multitool_transform" },
+    { "predicate": { "cutaway:mode": 0.95 }, "model": "cutaway:item/drafting_multitool_rotate" }
   ]
 }

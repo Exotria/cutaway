@@ -380,8 +380,8 @@ public final class CutawayRoomManager {
         }
 
         CutawayNetworking.sendToPlayer(player, new PingTwinPayload(
-            adapter.plotPosToWorldBlockPos(targetSubId, proxyBe.getTargetLocalPos()),
-            adapter.plotPosToWorldBlockPos(room.proxyHostSublevelId(), proxyBe.getBlockPos()),
+            proxyBe.getTargetLocalPos(),
+            proxyBe.getBlockPos(),
             pState.selectionColor()
         ));
         sendSnapshotToPlayer(player, false);
@@ -418,6 +418,64 @@ public final class CutawayRoomManager {
         player.displayClientMessage(Component.literal(res.message()), true);
         if (res.success()) {
             if (pState.activeSelection().contains(clickedReal)) {
+                pState.activeSelection().replaceWith(res.newSelectionCoords());
+            }
+            if (res.timelineEntry() != null) {
+                syncRealCoordsToProxy(room, res.timelineEntry().footprint().keySet());
+            }
+            broadcastSnapshot(room);
+            return InteractionResult.SUCCESS;
+        }
+        return InteractionResult.FAIL;
+    }
+
+    /**
+     * Rotates the player's active selection (or the single clicked block if unselected) by 90 degrees
+     * around the clicked face's normal axis. Normal right-click spins clockwise when looking at the
+     * clicked face; Shift+Right-Click reverses direction. Uses the clicked block as axle when Hinge
+     * Pivot is enabled (or rotating a single block), otherwise rotates around the selection center.
+     */
+    public InteractionResult handleRotateClick(ServerPlayer player, ProxyBlockEntity proxyBe, Direction clickedFace, boolean reverse) {
+        UUID targetSubId = proxyBe.getTargetSublevelId();
+        if (targetSubId == null) return InteractionResult.PASS;
+        CutawayRoom room = roomsByTargetSublevel.get(targetSubId);
+        if (room == null) return InteractionResult.PASS;
+
+        PlayerRoomState pState = room.joinOrGetPlayer(player.getUUID(), player.getGameProfile().getName(), level.getGameTime());
+        IntVec3 clickedReal = adapter.toLocalPos(targetSubId, proxyBe.getTargetLocalPos());
+        boolean usingSelection = pState.activeSelection().contains(clickedReal);
+        Set<IntVec3> scope = usingSelection ? pState.activeSelection().positions() : Set.of(clickedReal);
+
+        IntVec3 pivot;
+        if (scope.size() == 1 || pState.useHingePivot()) {
+            pivot = clickedReal;
+        } else {
+            pivot = pState.activeSelection().bounds()
+                .map(IntBounds::snappedCenterPivot)
+                .orElse(clickedReal);
+        }
+
+        Axis3D axis = toDirection3D(clickedFace).axis();
+        int baseSign = clickedFace.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1 : -1;
+        int quarterTurns = reverse ? -baseSign : baseSign;
+
+        TransformResult res = room.executeTransform(
+            targetSubId,
+            scope,
+            new TransformOp.Rotate(axis, pivot, quarterTurns),
+            player.getUUID(),
+            player.getGameProfile().getName(),
+            pState.selectionColor(),
+            level.getGameTime(),
+            System.currentTimeMillis(),
+            adapter
+        );
+        String msg = res.nonTiltableWarnings().isEmpty()
+            ? res.message()
+            : res.message() + " (" + res.nonTiltableWarnings().size() + " upright warning(s))";
+        player.displayClientMessage(Component.literal(msg), true);
+        if (res.success()) {
+            if (usingSelection) {
                 pState.activeSelection().replaceWith(res.newSelectionCoords());
             }
             if (res.timelineEntry() != null) {
@@ -518,8 +576,8 @@ public final class CutawayRoomManager {
             case PING_TWIN -> {
                 if (!pState.activeSelection().isEmpty()) {
                     IntVec3 first = pState.activeSelection().positions().iterator().next();
-                    BlockPos realPos = adapter.toWorldBlockPos(room.rootTargetId(), first);
-                    BlockPos proxyPos = adapter.toWorldBlockPos(room.proxyHostSublevelId(), room.rootCluster().mapper().toProxy(first));
+                    BlockPos realPos = adapter.toPlotPos(room.rootTargetId(), first);
+                    BlockPos proxyPos = adapter.toPlotPos(room.proxyHostSublevelId(), room.rootCluster().mapper().toProxy(first));
                     CutawayNetworking.sendToPlayer(player, new PingTwinPayload(realPos, proxyPos, pState.selectionColor()));
                 }
             }
@@ -860,10 +918,10 @@ public final class CutawayRoomManager {
         List<BlockPos> selReal = new ArrayList<>();
         List<BlockPos> selProxy = new ArrayList<>();
         for (IntVec3 coord : pState.activeSelection().positions()) {
-            selReal.add(adapter.toWorldBlockPos(pState.activeSelection().sublevelId(), coord));
+            selReal.add(adapter.toPlotPos(pState.activeSelection().sublevelId(), coord));
             ProxyCluster c = room.clusters().get(pState.activeSelection().sublevelId());
             if (c != null) {
-                selProxy.add(adapter.toWorldBlockPos(proxyHostId, c.mapper().toProxy(coord)));
+                selProxy.add(adapter.toPlotPos(proxyHostId, c.mapper().toProxy(coord)));
             }
         }
 
@@ -871,10 +929,10 @@ public final class CutawayRoomManager {
         List<BlockPos> invProxy = new ArrayList<>();
         if (room.overlays().contains(OverlayFlag.SUPPORT_CHECK)) {
             for (SublevelCoord sc : room.findInvalidSupportBlocks(adapter)) {
-                invReal.add(adapter.toWorldBlockPos(sc.sublevelId(), sc.pos()));
+                invReal.add(adapter.toPlotPos(sc.sublevelId(), sc.pos()));
                 ProxyCluster c = room.clusters().get(sc.sublevelId());
                 if (c != null) {
-                    invProxy.add(adapter.toWorldBlockPos(proxyHostId, c.mapper().toProxy(sc.pos())));
+                    invProxy.add(adapter.toPlotPos(proxyHostId, c.mapper().toProxy(sc.pos())));
                 }
             }
         }
@@ -903,8 +961,8 @@ public final class CutawayRoomManager {
             }
             OrphanAndGlueAnalyzer.AnalysisResult oa = OrphanAndGlueAnalyzer.analyze(rootBlocks.keySet(), localGlueBoxes);
             for (IntVec3 o : oa.orphanBlocks()) {
-                orphanReal.add(adapter.toWorldBlockPos(room.rootTargetId(), o));
-                orphanProxy.add(adapter.toWorldBlockPos(proxyHostId, mapper.toProxy(o)));
+                orphanReal.add(adapter.toPlotPos(room.rootTargetId(), o));
+                orphanProxy.add(adapter.toPlotPos(proxyHostId, mapper.toProxy(o)));
             }
         }
 

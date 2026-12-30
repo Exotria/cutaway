@@ -135,6 +135,17 @@ public class DraftingMultitoolItem extends Item {
                 }
                 yield InteractionResult.PASS;
             }
+            case ROTATE -> {
+                if (level.getBlockEntity(clickedPos) instanceof ProxyBlockEntity proxyBe) {
+                    yield manager.handleRotateClick(
+                        serverPlayer,
+                        proxyBe,
+                        context.getClickedFace(),
+                        player.isShiftKeyDown()
+                    );
+                }
+                yield InteractionResult.PASS;
+            }
         };
     }
 

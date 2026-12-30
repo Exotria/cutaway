@@ -17,7 +17,8 @@ public enum MultitoolMode implements StringRepresentable {
     PROJECT("project"),
     SEAM_SEPARATOR("seam_separator"),
     SELECT("select"),
-    TRANSFORM("transform");
+    TRANSFORM("transform"),
+    ROTATE("rotate");
 
     public static final Codec<MultitoolMode> CODEC = StringRepresentable.fromEnum(MultitoolMode::values);
     public static final StreamCodec<ByteBuf, MultitoolMode> STREAM_CODEC =
